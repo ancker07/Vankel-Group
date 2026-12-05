@@ -123,4 +123,13 @@ return [
         'store' => env('APP_MAINTENANCE_STORE', 'database'),
     ],
 
+    /*
+    | Used only by `php artisan db:seed --class=ChangeUserPasswordSeeder`.
+    | Set these in the server's .env (never in git). Read through config so they still work after config:cache.
+    */
+    'password_seeder' => [
+        'email' => env('USER_EMAIL'),
+        'password' => env('NEW_PASSWORD'),
+    ],
+
 ];
