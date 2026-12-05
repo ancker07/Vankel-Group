@@ -685,5 +685,13 @@
   "refresh": "Refresh",
   "@refresh": {
     "description": "Tooltip of the top-bar button that reloads the latest data from the server"
+  },
+  "sortNewest": "Newest first",
+  "sortScheduledLatest": "Scheduled: latest first",
+  "sortScheduledSoonest": "Scheduled: soonest first",
+  "sortBy": "Sort by",
+  "newBadge": "New",
+  "@newBadge": {
+    "description": "Badge on an intervention created less than 24 hours ago"
   }
 }

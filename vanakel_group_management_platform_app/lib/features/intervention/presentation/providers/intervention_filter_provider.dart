@@ -55,6 +55,10 @@ class InterventionFilterNotifier extends Notifier<InterventionFilter> {
     }
   }
 
+  void updateSort(InterventionSort sort) {
+    state = state.copyWith(sort: sort);
+  }
+
   void reset() {
     state = const InterventionFilter();
   }
@@ -88,12 +92,12 @@ final filteredInterventionListProvider = Provider<AsyncValue<List<Intervention>>
   final onlyOpen = ref.watch(authStateProvider).user?.seesOnlyOpenInterventions ?? false;
 
   return interventionsAsync.whenData((interventions) {
-    return interventions
+    final list = interventions
         .where((i) => !onlyOpen || i.status == InterventionStatus.pending)
         .where((i) => filter.matches(i))
-        .toList()
-      // newest scheduled date first, as on the website
-      ..sort((a, b) => b.scheduledDate.compareTo(a.scheduledDate));
+        .toList();
+    filter.sort.apply(list); // newest created first unless the user chose another order
+    return list;
   });
 });
 

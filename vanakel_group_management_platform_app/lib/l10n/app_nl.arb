@@ -499,5 +499,10 @@
   "pdfPrint": "Afdrukken",
   "pdfOpenWith": "Openen met een andere app",
   "pdfCannotDisplay": "Deze PDF kan hier niet worden getoond. U kunt hem delen of openen met een andere app.",
-  "refresh": "Vernieuwen"
+  "refresh": "Vernieuwen",
+  "sortNewest": "Nieuwste eerst",
+  "sortScheduledLatest": "Gepland: laatste eerst",
+  "sortScheduledSoonest": "Gepland: eerstvolgende eerst",
+  "sortBy": "Sorteren op",
+  "newBadge": "Nieuw"
 }

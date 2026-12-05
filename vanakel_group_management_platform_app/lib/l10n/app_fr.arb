@@ -499,5 +499,10 @@
   "pdfPrint": "Imprimer",
   "pdfOpenWith": "Ouvrir avec une autre application",
   "pdfCannotDisplay": "Ce PDF ne peut pas être affiché ici. Vous pouvez le partager ou l'ouvrir avec une autre application.",
-  "refresh": "Actualiser"
+  "refresh": "Actualiser",
+  "sortNewest": "Plus récentes",
+  "sortScheduledLatest": "Planifiées : plus tardives",
+  "sortScheduledSoonest": "Planifiées : plus proches",
+  "sortBy": "Trier par",
+  "newBadge": "Nouveau"
 }

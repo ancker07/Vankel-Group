@@ -54,6 +54,8 @@ class Intervention {
 
   /// When the record last changed (a status update, a note...): Reports lists the latest work first.
   final DateTime? updatedAt;
+  /// When the intervention was created on the server (newest first in the Ongoing list).
+  final DateTime? createdAt;
 
   /// Set when a technician sent the work to the admin for review (cleared when an admin saves it).
   final DateTime? submittedAt;
@@ -100,6 +102,7 @@ class Intervention {
     this.delayedRescheduleDate,
     this.completedAt,
     this.updatedAt,
+    this.createdAt,
     this.submittedAt,
     this.submittedByName,
     this.documents = const [],
@@ -139,6 +142,7 @@ class Intervention {
     DateTime? delayedRescheduleDate,
     DateTime? completedAt,
     DateTime? updatedAt,
+    DateTime? createdAt,
     DateTime? submittedAt,
     String? submittedByName,
     String? interventionNumber,
@@ -183,6 +187,7 @@ class Intervention {
       delayedRescheduleDate: delayedRescheduleDate ?? this.delayedRescheduleDate,
       completedAt: completedAt ?? this.completedAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      createdAt: createdAt ?? this.createdAt,
       submittedAt: submittedAt ?? this.submittedAt,
       submittedByName: submittedByName ?? this.submittedByName,
       documents: documents ?? this.documents,

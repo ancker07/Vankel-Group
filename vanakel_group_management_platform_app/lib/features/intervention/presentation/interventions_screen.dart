@@ -148,6 +148,14 @@ class _InterventionsScreenState extends ConsumerState<InterventionsScreen> {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         children: [
+          // the order: newest created first unless chosen otherwise (highlighted when not the default)
+          _FilterChip(
+            label: _sortLabel(filter.sort, l10n),
+            icon: Icons.swap_vert_rounded,
+            isActive: filter.sort != InterventionSort.newest,
+            onTap: () => _showSortPicker(context, filter, l10n),
+          ),
+          const SizedBox(width: 8),
           _FilterChip(
             label: filter.sectorId != null ? l10n.sectorLabel(filter.sectorId!) : l10n.sector,
             isActive: filter.sectorId != null,
@@ -190,6 +198,49 @@ class _InterventionsScreenState extends ConsumerState<InterventionsScreen> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  String _sortLabel(InterventionSort sort, AppLocalizations l10n) => switch (sort) {
+        InterventionSort.newest => l10n.sortNewest,
+        InterventionSort.scheduledLatest => l10n.sortScheduledLatest,
+        InterventionSort.scheduledSoonest => l10n.sortScheduledSoonest,
+      };
+
+  void _showSortPicker(BuildContext context, InterventionFilter filter, AppLocalizations l10n) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AppTheme.zinc950,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 12),
+            Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(color: AppTheme.zinc800, borderRadius: BorderRadius.circular(2)),
+            ),
+            const SizedBox(height: 20),
+            Text(l10n.sortBy, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 16)),
+            const SizedBox(height: 8),
+            for (final sort in InterventionSort.values)
+              ListTile(
+                title: Text(
+                  _sortLabel(sort, l10n),
+                  style: TextStyle(color: filter.sort == sort ? AppTheme.brandGreen : Colors.white),
+                ),
+                trailing: filter.sort == sort ? const Icon(Icons.check_rounded, color: AppTheme.brandGreen) : null,
+                onTap: () {
+                  ref.read(interventionFilterProvider.notifier).updateSort(sort);
+                  Navigator.pop(sheetContext);
+                },
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
       ),
     );
   }
@@ -370,8 +421,9 @@ class _FilterChip extends StatelessWidget {
   final bool isActive;
   final VoidCallback onTap;
   final VoidCallback? onClear;
+  final IconData? icon;
 
-  const _FilterChip({required this.label, required this.isActive, required this.onTap, this.onClear});
+  const _FilterChip({required this.label, required this.isActive, required this.onTap, this.onClear, this.icon});
 
   @override
   Widget build(BuildContext context) {
@@ -388,6 +440,10 @@ class _FilterChip extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (icon != null) ...[
+                Icon(icon, size: 14, color: isActive ? AppTheme.brandGreen : AppTheme.zinc500),
+                const SizedBox(width: 4),
+              ],
               Text(
                 label.toUpperCase(),
                 style: TextStyle(
@@ -518,7 +574,16 @@ class _InterventionCard extends StatelessWidget {
                         Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            _buildBadge(statusLabel, statusColor),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _buildBadge(statusLabel, statusColor),
+                                if (isNewIntervention(intervention)) ...[
+                                  const SizedBox(width: 6),
+                                  _buildBadge(l10n.newBadge, Colors.lightBlueAccent),
+                                ],
+                              ],
+                            ),
                             if (canVerify && intervention.submittedAt != null) ...[
                               const SizedBox(height: 6),
                               _buildBadge(l10n.verifySubmission, AppTheme.brandOrange),
