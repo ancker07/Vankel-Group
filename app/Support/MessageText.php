@@ -42,6 +42,11 @@ class MessageText
             'fr' => ["Intervention envoyée pour validation", "{technician} a envoyé « {title} » à l'admin ({status})."],
             'nl' => ['Interventie ter controle verzonden', "{technician} heeft '{title}' naar de beheerder gestuurd ({status})."],
         ],
+        'intervention_approved' => [
+            'en' => ['Report approved', "The admin approved your report on '{title}'. The mission is done."],
+            'fr' => ['Rapport validé', "L'admin a validé votre rapport sur « {title} ». La mission est terminée."],
+            'nl' => ['Verslag goedgekeurd', "De beheerder heeft uw verslag over '{title}' goedgekeurd. De missie is afgerond."],
+        ],
         'new_mission' => [
             'en' => ['New Mission: {title}', 'Urgency: {urgency}. {source}'],
             'fr' => ['Nouvelle mission : {title}', 'Urgence : {urgency}. {source}'],
@@ -58,6 +63,7 @@ class MessageText
         'status' => [
             'PENDING' => ['en' => 'In progress', 'fr' => 'En cours', 'nl' => 'In uitvoering'],
             'DELAYED' => ['en' => 'Delayed', 'fr' => 'Retardée', 'nl' => 'Vertraagd'],
+            'PENDING_VALIDATION' => ['en' => 'Pending validation', 'fr' => 'En attente de validation', 'nl' => 'Wacht op validatie'],
             'COMPLETED' => ['en' => 'Completed', 'fr' => 'Terminée', 'nl' => 'Voltooid'],
         ],
         'urgency' => [

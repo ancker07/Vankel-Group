@@ -12,6 +12,8 @@ interface MobileSidebarProps {
         ongoing: number;
         delayed: number;
         missions: number;
+        /** Work waiting for the admin's validation */
+        toValidate?: number;
     };
     t: any;
     isIngesting: boolean;

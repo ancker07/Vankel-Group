@@ -44,6 +44,9 @@ class InterventionModel extends Intervention {
     super.interventionNumber,
     super.isMaintenance = false,
     super.documents = const [],
+    super.reference,
+    super.approvedAt,
+    super.approvedByName,
   });
 
   factory InterventionModel.fromJson(Map<String, dynamic> json) {
@@ -113,6 +116,9 @@ class InterventionModel extends Intervention {
       createdAt: json['created_at'] != null ? DateTime.tryParse(json['created_at'].toString())?.toLocal() : null,
       interventionNumber: (json['intervention_number'] ?? json['interventionNumber'])?.toString(),
       isMaintenance: json['is_maintenance_occurrence'] == true || json['isMaintenance'] == true,
+      reference: (json['reference'] as String?)?.trim().isEmpty ?? true ? null : (json['reference'] as String).trim(),
+      approvedAt: json['approved_at'] != null ? DateTime.tryParse(json['approved_at'].toString())?.toLocal() : null,
+      approvedByName: (json['approver'] is Map) ? (json['approver']['name'] as String?) : null,
       documents: (json['documents'] as List<dynamic>?)
               ?.map(
                 (doc) => Document(
@@ -124,6 +130,7 @@ class InterventionModel extends Intervention {
                   createdAt: doc['created_at'] != null
                       ? DateTime.tryParse(doc['created_at'] as String)
                       : null,
+                  caption: (doc['caption'] as String?)?.trim().isEmpty ?? true ? null : (doc['caption'] as String).trim(),
                 ),
               )
               .toList() ??
@@ -147,6 +154,8 @@ class InterventionModel extends Intervention {
         return InterventionStatus.pending;
       case 'DELAYED':
         return InterventionStatus.delayed;
+      case 'PENDING_VALIDATION':
+        return InterventionStatus.pendingValidation;
       case 'COMPLETED':
         return InterventionStatus.completed;
       // Legacy fallbacks

@@ -56,6 +56,8 @@ Route::get('/interventions', [InterventionController::class, 'getInterventions']
 Route::get('/interventions/{id}', [InterventionController::class, 'getInterventionById'])->middleware('permission:interventions.view');
 Route::put('/interventions/{id}', [InterventionController::class, 'updateIntervention'])->middleware('permission:interventions.update');
 Route::post('/interventions/{id}/send-report', [InterventionController::class, 'sendReport'])->middleware('permission:interventions.send_report');
+// the admin validates a technician's finished work (Pending Validation -> Completed)
+Route::post('/interventions/{id}/approve', [InterventionController::class, 'approveIntervention'])->middleware('permission:interventions.reopen');
 Route::get('/interventions/{id}/assignments', [TeamController::class, 'interventionAssignments'])->middleware('permission:interventions.view');
 Route::get('/interventions/{id}/tracking', [TeamController::class, 'interventionTracking'])->middleware('permission:team.view');
 

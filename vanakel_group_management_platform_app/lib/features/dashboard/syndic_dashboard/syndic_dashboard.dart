@@ -9,6 +9,7 @@ import '../../../l10n/app_localizations.dart';
 import '../../intervention/presentation/providers/intervention_list_provider.dart';
 import '../../intervention/domain/intervention.dart';
 import '../../../core/utils/translation_helper.dart';
+import '../../../core/utils/app_labels.dart';
 
 class SyndicDashboard extends ConsumerWidget {
   const SyndicDashboard({super.key});
@@ -186,7 +187,7 @@ class SyndicDashboard extends ConsumerWidget {
                                 ),
                               ),
                               child: Text(
-                                item.status.name.toUpperCase(),
+                                AppLocalizations.of(context)!.interventionStatusLabel(item.status).toUpperCase(),
                                 style: TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.bold,
@@ -213,6 +214,8 @@ class SyndicDashboard extends ConsumerWidget {
         return Colors.blue;
       case InterventionStatus.delayed:
         return AppTheme.brandOrange;
+      case InterventionStatus.pendingValidation:
+        return Colors.amber;
       case InterventionStatus.completed:
         return AppTheme.zinc500;
     }

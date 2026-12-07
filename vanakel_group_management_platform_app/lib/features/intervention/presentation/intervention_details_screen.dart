@@ -5,7 +5,15 @@ import '../../../core/utils/launcher.dart';
 import '../../../core/services/map_service.dart';
 import '../../../core/error/error_text.dart';
 import '../../../core/utils/app_format.dart';
+import '../../../core/api/api_constants.dart';
+import '../../../core/services/report_photos.dart';
+import '../../report/presentation/pdf_viewer_screen.dart';
+import '../../report/presentation/report_actions.dart';
+import 'providers/intervention_provider.dart';
+import '../domain/document.dart';
+import 'package:dio/dio.dart' show FormData, MultipartFile;
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
@@ -51,9 +59,16 @@ class _InterventionDetailsScreenState
   String? _localDelayDetails;
   DateTime? _localDelayedRescheduleDate;
   final List<XFile> _selectedImages = [];
+  /// The caption typed under each new photo (same order as [_selectedImages]).
+  final List<TextEditingController> _newPhotoCaptions = [];
+  /// The caption of each photo already saved with the intervention, by document id.
+  final Map<String, TextEditingController> _savedPhotoCaptions = {};
+  /// The customer's reference shown in the report's title (the admin may correct it during the review).
+  final TextEditingController _referenceController = TextEditingController();
   final List<File> _selectedDocs = [];
   final ImagePicker _picker = ImagePicker();
   bool _isImproving = false;
+  bool _isApproving = false;
 
   @override
   void initState() {
@@ -82,7 +97,18 @@ class _InterventionDetailsScreenState
     _localDelayDetails = null;
     _localDelayedRescheduleDate = null;
     _selectedImages.clear();
+    _disposeAll(_newPhotoCaptions);
+    _newPhotoCaptions.clear();
+    _disposeAll(_savedPhotoCaptions.values);
+    _savedPhotoCaptions.clear();
+    _referenceController.clear();
     _selectedDocs.clear();
+  }
+
+  static void _disposeAll(Iterable<TextEditingController> controllers) {
+    for (final c in controllers) {
+      c.dispose();
+    }
   }
 
   @override
@@ -91,6 +117,9 @@ class _InterventionDetailsScreenState
     _contactNameController.dispose();
     _contactPhoneController.dispose();
     _contactEmailController.dispose();
+    _referenceController.dispose();
+    _disposeAll(_newPhotoCaptions);
+    _disposeAll(_savedPhotoCaptions.values);
     super.dispose();
   }
 
@@ -135,9 +164,64 @@ class _InterventionDetailsScreenState
     _localDelayReason ??= intervention.delayReason;
     _localDelayDetails ??= intervention.delayDetails;
     _localDelayedRescheduleDate ??= intervention.delayedRescheduleDate;
+    _referenceController.text = intervention.reference ?? '';
+    _syncSavedPhotoCaptions(intervention);
 
     _isInitialized = true;
   }
+
+  /// One caption field per photo of the report; a photo that arrived since (after a save) gets its own field.
+  void _syncSavedPhotoCaptions(Intervention intervention) {
+    for (final d in reportPhotoDocuments(intervention)) {
+      _savedPhotoCaptions.putIfAbsent(d.id, () => TextEditingController(text: d.caption ?? ''));
+    }
+  }
+
+  /// The captions of saved photos the user changed: document_captions[<id>] for the server.
+  Map<String, String> _changedSavedCaptions(Intervention i) => {
+        for (final d in reportPhotoDocuments(i))
+          if (_savedPhotoCaptions[d.id] != null && _savedPhotoCaptions[d.id]!.text.trim() != (d.caption ?? ''))
+            'document_captions[${d.id}]': _savedPhotoCaptions[d.id]!.text.trim(),
+      };
+
+  /// The file name each new photo is sent with (unique: its caption is matched to it by name).
+  List<String> _newPhotoNames() {
+    final used = <String>{};
+    return [
+      for (final image in _selectedImages)
+        () {
+          var name = image.name.isEmpty ? 'photo.jpg' : image.name;
+          final dot = name.lastIndexOf('.');
+          final base = dot > 0 ? name.substring(0, dot) : name, ext = dot > 0 ? name.substring(dot) : '';
+          for (var n = 2; used.contains(name); n++) {
+            name = '${base}_$n$ext';
+          }
+          used.add(name);
+          return name;
+        }(),
+    ];
+  }
+
+  void _addImages(Iterable<XFile> images) {
+    for (final image in images) {
+      _selectedImages.add(image);
+      _newPhotoCaptions.add(TextEditingController());
+    }
+  }
+
+  void _removeImage(int index) {
+    _selectedImages.removeAt(index);
+    _newPhotoCaptions.removeAt(index).dispose();
+  }
+
+  void _clearNewPhotos() {
+    _selectedImages.clear();
+    _disposeAll(_newPhotoCaptions);
+    _newPhotoCaptions.clear();
+  }
+
+  /// The user may review technicians' work (admin).
+  bool get _isReviewer => ref.read(authStateProvider).user?.can('interventions.reopen') ?? false;
 
   /// Photos: camera or gallery. Photos are resized: full-size phone pictures are 5-12 MB.
   Future<void> _pickImage() async {
@@ -174,7 +258,7 @@ class _InterventionDetailsScreenState
           maxHeight: 1920,
         );
         if (image != null && mounted)
-          setState(() => _selectedImages.add(image));
+          setState(() => _addImages([image]));
       } else {
         final images = await _picker.pickMultiImage(
           imageQuality: 70,
@@ -182,7 +266,7 @@ class _InterventionDetailsScreenState
           maxHeight: 1920,
         );
         if (images.isNotEmpty && mounted)
-          setState(() => _selectedImages.addAll(images));
+          setState(() => _addImages(images));
       }
     } catch (e) {
       if (mounted) {
@@ -267,7 +351,7 @@ class _InterventionDetailsScreenState
   Future<void> _executeRegister(String id, {String mode = 'NONE'}) async {
     setState(() => _isSaving = true);
     SubmitResult result;
-    var fields = const <String, String>{};
+    var fields = <String, String>{};
     try {
       fields = <String, String>{
         'admin_feedback': _adminNoteController.text,
@@ -275,7 +359,7 @@ class _InterventionDetailsScreenState
         'on_site_contact_phone': _contactPhoneController.text,
         'on_site_contact_email': _contactEmailController.text,
         'save_mode': mode,
-        if (_localStatus != null) 'status': _localStatus!.name.toUpperCase(),
+        if (_localStatus != null) 'status': _localStatus!.apiValue,
         if (_localSyndicId != null) 'syndic_id': _localSyndicId!,
         if (_localProId != null) 'pro_id': _localProId!,
         if (_localStatus == InterventionStatus.delayed) ...{
@@ -284,11 +368,21 @@ class _InterventionDetailsScreenState
           if (_localDelayedRescheduleDate != null)
             'delayed_reschedule_date': _localDelayedRescheduleDate!.toIso8601String(),
         },
+        // the admin may correct the customer's reference (the server ignores it from a technician)
+        if (_isReviewer) 'reference': _referenceController.text.trim(),
       };
+      final current = ref.read(interventionDetailProvider(id)).value;
+      final photoNames = _newPhotoNames();
+      fields.addAll({
+        // each photo's caption, matched to the photo by its file name
+        for (var n = 0; n < _selectedImages.length; n++)
+          if (_newPhotoCaptions[n].text.trim().isNotEmpty) 'photo_captions[${photoNames[n]}]': _newPhotoCaptions[n].text.trim(),
+        if (current != null) ..._changedSavedCaptions(current),
+      });
 
       final files = <SubmissionFile>[
-        for (final image in _selectedImages)
-          SubmissionFile(field: 'photos[]', path: image.path, filename: image.name),
+        for (var n = 0; n < _selectedImages.length; n++)
+          SubmissionFile(field: 'photos[]', path: _selectedImages[n].path, filename: photoNames[n]),
         for (final doc in _selectedDocs)
           SubmissionFile(field: 'files[]', path: doc.path, filename: doc.path.split(Platform.pathSeparator).last),
       ];
@@ -363,7 +457,7 @@ class _InterventionDetailsScreenState
       setState(() {
         _isSaving = false;
         if (result.isSafe) {
-          _selectedImages.clear();
+          _clearNewPhotos();
           _selectedDocs.clear();
         }
       });
@@ -388,15 +482,15 @@ class _InterventionDetailsScreenState
         delayReason: _localDelayReason ?? current.delayReason,
         delayDetails: _localDelayDetails ?? current.delayDetails,
       );
-      final bytes = await PdfService.buildInterventionReport(
-        intervention: report,
-        building: null,
-        professional: null,
-        syndic: null,
-        lang: Localizations.localeOf(context).languageCode,
-        photoPaths: _selectedImages.map((image) => image.path).toList(),
+      final lang = Localizations.localeOf(context).languageCode;
+      final bytes = await buildReportPdf(
+        ref,
+        report.copyWith(reference: _referenceController.text.trim()),
+        lang: lang,
+        captions: {for (final e in _savedPhotoCaptions.entries) e.key: e.value.text.trim()},
+        extraPhotos: await _newPhotosForReport(),
       );
-      final name = PdfService.fileNameFor(id);
+      final name = PdfService.fileNameFor(id, reference: _referenceController.text.trim(), lang: lang);
       final file = File('${Directory.systemTemp.path}${Platform.pathSeparator}$name');
       await file.writeAsBytes(bytes, flush: true);
       return SubmissionFile(field: 'files[]', path: file.path, filename: name);
@@ -404,6 +498,201 @@ class _InterventionDetailsScreenState
       debugPrint('Report PDF not attached: $e');
       return null;
     }
+  }
+
+  /// The new photos (not uploaded yet) with the captions typed under them.
+  Future<List<ReportPhoto>> _newPhotosForReport() async {
+    final photos = <ReportPhoto>[];
+    for (var n = 0; n < _selectedImages.length; n++) {
+      try {
+        photos.add(ReportPhoto(await File(_selectedImages[n].path).readAsBytes(), caption: _newPhotoCaptions[n].text.trim()));
+      } catch (_) {}
+    }
+    return photos;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Admin review: approve the technician's work, then the final report
+  // ---------------------------------------------------------------------------
+
+  /// Approves the work (it becomes Completed / "Done") with the admin's corrections, then builds the final PDF and
+  /// offers to view it, save it with the mission or e-mail it.
+  Future<void> _approve(Intervention i) async {
+    final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppTheme.zinc900,
+        title: Text(l10n.approveConfirmTitle),
+        content: Text(l10n.approveConfirmBody),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(l10n.cancel)),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(backgroundColor: AppTheme.brandGreen, foregroundColor: Colors.black),
+            child: Text(l10n.approveWork),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isApproving = true);
+    final lang = Localizations.localeOf(context).languageCode;
+    Intervention approved;
+    try {
+      final names = _newPhotoNames();
+      final form = FormData();
+      form.fields.addAll([
+        MapEntry('admin_feedback', _adminNoteController.text),
+        MapEntry('reference', _referenceController.text.trim()),
+        MapEntry('on_site_contact_name', _contactNameController.text),
+        MapEntry('on_site_contact_phone', _contactPhoneController.text),
+        MapEntry('on_site_contact_email', _contactEmailController.text),
+        ..._changedSavedCaptions(i).entries,
+        for (var n = 0; n < _selectedImages.length; n++)
+          if (_newPhotoCaptions[n].text.trim().isNotEmpty) MapEntry('photo_captions[${names[n]}]', _newPhotoCaptions[n].text.trim()),
+      ]);
+      for (var n = 0; n < _selectedImages.length; n++) {
+        form.files.add(MapEntry('photos[]', await MultipartFile.fromFile(_selectedImages[n].path, filename: names[n])));
+      }
+      for (final doc in _selectedDocs) {
+        form.files.add(MapEntry('files[]', await MultipartFile.fromFile(doc.path, filename: doc.path.split(Platform.pathSeparator).last)));
+      }
+      approved = await ref.read(interventionRepositoryProvider).approveIntervention(i.id, form);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isApproving = false);
+        messenger.showSnackBar(SnackBar(content: Text(errorWithMessage(context, e)), backgroundColor: Colors.red));
+      }
+      return;
+    }
+
+    // approved on the server: every screen shows it done, the photos now come from the server
+    ref.read(workDataRefresherProvider).afterChange();
+    ref.invalidate(interventionDetailProvider(i.id));
+    if (!mounted) return;
+    setState(() {
+      _localStatus = InterventionStatus.completed;
+      _clearNewPhotos();
+      _selectedDocs.clear();
+    });
+    messenger.showSnackBar(SnackBar(content: Text(l10n.missionApprovedDone), backgroundColor: AppTheme.brandGreen));
+
+    try {
+      final bytes = await buildReportPdf(ref, approved, lang: lang);
+      if (!mounted) return;
+      setState(() => _isApproving = false);
+      await _showFinalReportSheet(approved, bytes, lang);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isApproving = false);
+      messenger.showSnackBar(SnackBar(content: Text(l10n.pdfError(e.toString())), backgroundColor: Colors.red));
+    }
+  }
+
+  /// "Final report ready": view it, save it with the mission, or e-mail it to the customer.
+  Future<void> _showFinalReportSheet(Intervention approved, Uint8List bytes, String lang) async {
+    final l10n = AppLocalizations.of(context)!;
+    final fileName = PdfService.fileNameFor(approved.id, reference: approved.reference, lang: lang);
+    final title = reportScreenTitle(context, approved);
+    final navigator = Navigator.of(context, rootNavigator: true);
+
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Container(
+        padding: const EdgeInsets.all(24),
+        decoration: const BoxDecoration(
+          color: AppTheme.zinc950,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.task_alt, color: AppTheme.brandGreen, size: 36),
+              const SizedBox(height: 12),
+              Text(l10n.finalReportReady,
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w900, color: Colors.white)),
+              const SizedBox(height: 6),
+              Text(title, textAlign: TextAlign.center, style: const TextStyle(color: AppTheme.brandGreen, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 6),
+              Text(l10n.finalReportHint, textAlign: TextAlign.center, style: const TextStyle(color: AppTheme.zinc400, fontSize: 12)),
+              const SizedBox(height: 20),
+              _buildOptionBtn(icon: Icons.picture_as_pdf_outlined, label: l10n.viewReport, onTap: () => Navigator.pop(ctx, 'view')),
+              const SizedBox(height: 12),
+              _buildOptionBtn(icon: Icons.save_outlined, label: l10n.saveReportPdf, onTap: () => Navigator.pop(ctx, 'save')),
+              const SizedBox(height: 12),
+              _buildOptionBtn(icon: Icons.mail_outline, label: l10n.emailReportPdf, onTap: () => Navigator.pop(ctx, 'email')),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+
+    if (action == 'view') {
+      await PdfViewerScreen.open(navigator, bytes: bytes, fileName: fileName, title: title);
+      if (mounted) await _showFinalReportSheet(approved, bytes, lang); // back to the choice: save / e-mail
+      return;
+    }
+    await _deliverFinalReport(approved.id, bytes, fileName, email: action == 'email');
+  }
+
+  /// Saves the final PDF with the mission (the Documents of the intervention), and with [email] also sends it to the
+  /// customer, the syndic and the office (the server's report e-mail, PDF attached).
+  Future<void> _deliverFinalReport(String id, Uint8List bytes, String fileName, {required bool email}) async {
+    final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _isSaving = true);
+    SubmitResult result;
+    try {
+      final file = File('${Directory.systemTemp.path}${Platform.pathSeparator}$fileName');
+      await file.writeAsBytes(bytes, flush: true);
+      result = await ref.read(interventionSubmitterProvider).submit(
+            Submission(
+              id: InterventionSubmitter.newId(),
+              userId: ref.read(authStateProvider).user?.id,
+              interventionId: id,
+              fields: {'save_mode': email ? 'EMAIL' : 'NONE'},
+              files: [SubmissionFile(field: 'files[]', path: file.path, filename: fileName)],
+              createdAt: DateTime.now(),
+            ),
+            queueIfOffline: !email, // an e-mail has to go out now; a save may wait for a connection
+          );
+    } catch (e) {
+      debugPrint('Final report not delivered: $e');
+      result = const SubmitResult(SubmitOutcome.rejected);
+    }
+    ref.read(workDataRefresherProvider).afterChange();
+    ref.invalidate(interventionDetailProvider(id));
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+
+    var message = l10n.reportSavedWithMission;
+    var color = AppTheme.brandGreen;
+    if (result.outcome == SubmitOutcome.queued) {
+      message = l10n.submitQueued;
+      color = AppTheme.brandOrange;
+    } else if (!result.isSafe || result.outcome == SubmitOutcome.sentWithoutFiles) {
+      message = email ? l10n.reportNotSent : l10n.reportNotSaved;
+      color = Colors.red;
+    } else if (email) {
+      final report = result.register.report;
+      if (report == null || !report.delivered) {
+        message = l10n.reportNotSent;
+        color = AppTheme.brandOrange;
+      } else if (report.complete) {
+        message = l10n.reportSentTo(report.sent.length);
+      } else {
+        message = l10n.reportPartial(report.sent.length, report.failed.length);
+        color = AppTheme.brandOrange;
+      }
+    }
+    messenger.showSnackBar(SnackBar(content: Text(message), backgroundColor: color, duration: const Duration(seconds: 6)));
   }
 
   Future<void> _handleDelay(String id, Intervention intervention) async {
@@ -490,14 +779,11 @@ class _InterventionDetailsScreenState
         skipLoadingOnReload: true,
         data: (intervention) {
           _initializeControllers(intervention);
-          // A completed mission is read-only unless the role may reopen it (admin)
-          final locked =
-              intervention.status == InterventionStatus.completed &&
-              !(ref
-                      .watch(authStateProvider)
-                      .user
-                      ?.can('interventions.reopen') ??
-                  false);
+          _syncSavedPhotoCaptions(intervention);
+          // A completed mission, or work waiting for the admin's validation, is read-only unless the role may
+          // reopen / review it (admin)
+          final isReviewer = ref.watch(authStateProvider).user?.can('interventions.reopen') ?? false;
+          final locked = (intervention.status == InterventionStatus.completed || intervention.isPendingValidation) && !isReviewer;
           Widget editable(Widget child) => locked
               ? IgnorePointer(child: Opacity(opacity: 0.6, child: child))
               : child;
@@ -530,7 +816,7 @@ class _InterventionDetailsScreenState
                               const SizedBox(width: 10),
                               Expanded(
                                 child: Text(
-                                  l10n.missionLocked,
+                                  intervention.isPendingValidation ? l10n.waitingForValidationLocked : l10n.missionLocked,
                                   style: const TextStyle(
                                     color: Colors.white,
                                     fontSize: 13,
@@ -555,6 +841,11 @@ class _InterventionDetailsScreenState
                       ],
                       _buildSummaryCard(intervention, l10n),
                       const SizedBox(height: 24),
+                      // what goes at the top of the report: the admin checks / corrects the reference
+                      if (isReviewer) ...[
+                        editable(_buildReportHeaderSection(intervention, l10n)),
+                        const SizedBox(height: 24),
+                      ],
                       // Status control up top so admins / super admins can find it
                       editable(_buildStatusSection(intervention, l10n)),
                       const SizedBox(height: 24),
@@ -722,6 +1013,7 @@ class _InterventionDetailsScreenState
               fontWeight: FontWeight.w800,
             ),
           ),
+          row(Icons.tag, l10n.reportReference, i.reference),
           row(Icons.place_outlined, l10n.propertyAddress, location),
           row(
             Icons.business_outlined,
@@ -732,6 +1024,55 @@ class _InterventionDetailsScreenState
             Icons.engineering_outlined,
             l10n.assignedProfessional,
             i.professionalName,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The fields at the top of the report: the customer's reference (editable) and the request's description (from
+  /// the original mission e-mail).
+  Widget _buildReportHeaderSection(Intervention i, AppLocalizations l10n) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: AppTheme.zinc950,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.zinc800),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.description_outlined, size: 16, color: AppTheme.zinc500),
+              const SizedBox(width: 8),
+              Text(
+                l10n.reportHeader.toUpperCase(),
+                style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: AppTheme.zinc500, letterSpacing: 1.2),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(l10n.reportHeaderHint, style: const TextStyle(fontSize: 11, color: AppTheme.zinc500)),
+          const SizedBox(height: 16),
+          _buildTextField(l10n.reportReference, _referenceController, hint: 'AO-3008'),
+          const SizedBox(height: 16),
+          Text(l10n.requestDescription,
+              style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w900, color: AppTheme.zinc500)),
+          const SizedBox(height: 6),
+          Text(
+            TranslationHelper.getLocalizedField(
+              context: context,
+              enValue: i.descriptionEn,
+              frValue: i.descriptionFr,
+              nlValue: i.descriptionNl,
+              fallback: i.description,
+            ),
+            maxLines: 6,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(color: AppTheme.zinc300, fontSize: 13, height: 1.4),
           ),
         ],
       ),
@@ -1308,43 +1649,28 @@ class _InterventionDetailsScreenState
             ),
           ],
         ),
-        if (_selectedImages.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 64,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _selectedImages.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (context, index) => Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: Image.file(
-                      File(_selectedImages[index].path),
-                      width: 64,
-                      height: 64,
-                      fit: BoxFit.cover,
-                    ),
-                  ),
-                  Positioned(
-                    top: -6,
-                    right: -6,
-                    child: GestureDetector(
-                      onTap: () =>
-                          setState(() => _selectedImages.removeAt(index)),
-                      child: const CircleAvatar(
-                        radius: 10,
-                        backgroundColor: Colors.red,
-                        child: Icon(Icons.close, size: 12, color: Colors.white),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+        // each new photo with the caption that goes right under it in the report
+        for (var n = 0; n < _selectedImages.length; n++)
+          _photoCaptionRow(
+            image: Image.file(File(_selectedImages[n].path), width: 64, height: 64, fit: BoxFit.cover),
+            controller: _newPhotoCaptions[n],
+            hint: l10n.photoCaptionHint,
+            onRemove: () => setState(() => _removeImage(n)),
           ),
+        // the photos already in the report: their captions can still be corrected
+        if (reportPhotoDocuments(i).isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Text(
+            l10n.reportPhotos.toUpperCase(),
+            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w900, color: AppTheme.zinc500, letterSpacing: 1.2),
+          ),
+          for (final d in reportPhotoDocuments(i))
+            if (_savedPhotoCaptions[d.id] != null)
+              _photoCaptionRow(
+                image: _savedPhotoThumb(d),
+                controller: _savedPhotoCaptions[d.id]!,
+                hint: l10n.photoCaptionHint,
+              ),
         ],
         for (var n = 0; n < _selectedDocs.length; n++)
           ListTile(
@@ -1396,6 +1722,66 @@ class _InterventionDetailsScreenState
         const SizedBox(height: 24),
         _buildAuditCard(l10n),
       ],
+    );
+  }
+
+  Widget _savedPhotoThumb(Document d) => GestureDetector(
+        onTap: () => openUploadedDocument(context, d),
+        child: Image.network(
+          ApiConstants.getStorageUrl(d.filePath),
+          width: 64,
+          height: 64,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => Container(
+            width: 64,
+            height: 64,
+            color: AppTheme.zinc900,
+            child: const Icon(Icons.image_outlined, color: AppTheme.zinc500),
+          ),
+        ),
+      );
+
+  /// A photo with its caption field (the caption is printed directly under the photo in the PDF).
+  Widget _photoCaptionRow({
+    required Widget image,
+    required TextEditingController controller,
+    required String hint,
+    VoidCallback? onRemove,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRRect(borderRadius: BorderRadius.circular(8), child: image),
+          const SizedBox(width: 12),
+          Expanded(
+            child: TextField(
+              controller: controller,
+              minLines: 1,
+              maxLines: 3,
+              maxLength: 500,
+              textCapitalization: TextCapitalization.sentences,
+              style: const TextStyle(color: Colors.white, fontSize: 13),
+              decoration: InputDecoration(
+                hintText: hint,
+                hintStyle: const TextStyle(color: AppTheme.zinc500, fontSize: 12),
+                counterText: '',
+                isDense: true,
+                filled: true,
+                fillColor: AppTheme.zinc900,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppTheme.zinc800)),
+                enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: AppTheme.zinc800)),
+              ),
+            ),
+          ),
+          if (onRemove != null)
+            IconButton(
+              icon: const Icon(Icons.close, size: 18, color: Colors.red),
+              onPressed: onRemove,
+            ),
+        ],
+      ),
     );
   }
 
@@ -1512,8 +1898,69 @@ class _InterventionDetailsScreenState
     // A user who cannot review work (a technician) hands it to the admin; admins keep "Register".
     final user = ref.watch(authStateProvider).user;
     final sendsToAdmin = user != null && !user.can('interventions.reopen');
-    final lockedForTechnician =
-        sendsToAdmin && i.status == InterventionStatus.completed;
+    final lockedForTechnician = sendsToAdmin &&
+        (i.status == InterventionStatus.completed || i.isPendingValidation);
+    final busy = _isSaving || _isImproving || _isApproving;
+
+    // The admin reviews work a technician sent in: keep it in the queue with the corrections, or approve it.
+    // (Choosing In progress / Delayed instead sends it back with the normal save.)
+    final reviewing = !sendsToAdmin && user != null && i.isPendingValidation &&
+        (_localStatus == InterventionStatus.pendingValidation || _localStatus == InterventionStatus.completed);
+    if (reviewing) {
+      return Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: AppTheme.brandBlack,
+          border: Border(top: BorderSide(color: AppTheme.zinc800)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 56,
+                  child: OutlinedButton.icon(
+                    onPressed: busy
+                        ? null
+                        : () {
+                            setState(() => _localStatus = InterventionStatus.pendingValidation);
+                            _executeRegister(i.id, mode: 'NONE');
+                          },
+                    icon: const Icon(Icons.save_outlined, size: 18),
+                    label: Text(l10n.saveChanges, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: AppTheme.zinc800),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: SizedBox(
+                  height: 56,
+                  child: ElevatedButton.icon(
+                    onPressed: busy ? null : () => _approve(i),
+                    icon: _isApproving
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black))
+                        : const Icon(Icons.verified_outlined, size: 18),
+                    label: Text(l10n.approveWork, style: const TextStyle(fontWeight: FontWeight.w900)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppTheme.brandGreen,
+                      foregroundColor: Colors.black,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      elevation: 0,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     return Container(
       padding: const EdgeInsets.all(16),

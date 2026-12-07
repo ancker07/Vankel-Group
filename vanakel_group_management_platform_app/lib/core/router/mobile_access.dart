@@ -17,6 +17,9 @@ extension MobileAccess on User {
   bool get seesTeam => isPlainAdmin && can('team.view');
   bool get seesUsers => isPlainAdmin && can('users.view');
 
+  /// The review queue ("To validate"): the admin checks and approves the work technicians sent in.
+  bool get seesReviewQueue => isPlainAdmin && can('interventions.reopen');
+
   /// "Ongoing interventions" is only the work in progress, for every role (like the website): completed work is
   /// under "End of mission", delayed work under the dashboard / reports. No status tabs, nothing else listed.
   bool get seesOnlyOpenInterventions => true;
@@ -44,6 +47,7 @@ String? mobileAccessRedirect(String path, User? user) {
   }
   if (under('$_home/reports')) return allowed(user.seesReports) ? null : _home;
   if (under('$_home/completed')) return allowed(user.seesEndOfMission) ? null : _home;
+  if (under('$_home/validation')) return allowed(user.seesReviewQueue) ? null : _home;
   if (under('$_home/emails')) return allowed(user.seesInbox) ? null : _home;
   if (under('$_home/team')) return allowed(user.seesTeam) ? null : _home;
   if (under('$_home/users')) return allowed(user.seesUsers) ? null : _home;

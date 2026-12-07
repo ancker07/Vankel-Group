@@ -71,7 +71,8 @@ class InterventionReportMail extends Mailable
 
         $isImage = fn ($doc) => str_starts_with((string) $doc->file_type, 'image/')
             || preg_match('/\.(jpe?g|png|webp|gif|heic)$/i', (string) $doc->file_name);
-        $isReport = fn ($doc) => preg_match('/^Intervention_Report_.*\.pdf$/i', (string) $doc->file_name);
+        // the report PDF made by the apps (older name, and "Rapport_Vanakel_Group_<reference>.pdf" / "Report_...")
+        $isReport = fn ($doc) => preg_match('/^(Intervention_Report_|Rapport_Vanakel_Group_|Report_Vanakel_Group_).*\.pdf$/i', (string) $doc->file_name);
 
         // The report PDF already shows the pictures, so when there is one: attach only the newest report
         // (not every older one) and not the pictures a second time. Without a report PDF (e.g. a save

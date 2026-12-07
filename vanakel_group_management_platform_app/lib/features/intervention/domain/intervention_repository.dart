@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart' show FormData;
 import '../domain/intervention.dart';
 
 /// Who received the report e-mail after "Save & send" (the server answers this with the save).
@@ -27,6 +28,10 @@ abstract class InterventionRepository {
   Future<Intervention> createIntervention(Map<String, dynamic> data);
   Future<Intervention> updateIntervention(String id, Map<String, dynamic> data);
   Future<RegisterResult> registerIntervention(String id, dynamic data);
+
+  /// The admin approves a technician's work (Pending Validation -> Completed), with the admin's corrections
+  /// ([data]: fields, photo captions, extra files). Returns the approved intervention.
+  Future<Intervention> approveIntervention(String id, FormData data);
   Future<void> sendReport(String id, Map<String, dynamic> reportData);
   Future<List<dynamic>> getBuildings();
   Future<List<dynamic>> getSyndics();

@@ -98,6 +98,20 @@ class InterventionRepositoryImpl implements InterventionRepository {
   }
 
   @override
+  Future<Intervention> approveIntervention(String id, FormData data) async {
+    try {
+      final response = await _dio.post(
+        ApiConstants.approveIntervention.replaceFirst('{id}', id),
+        data: data,
+        options: Options(sendTimeout: const Duration(minutes: 3), receiveTimeout: const Duration(minutes: 1)),
+      );
+      return InterventionModel.fromJson(Map<String, dynamic>.from(response.data['intervention'] as Map)).toEntity();
+    } on DioException catch (e) {
+      throw handleDioError(e);
+    }
+  }
+
+  @override
   Future<void> sendReport(String id, Map<String, dynamic> reportData) async {
     try {
       await _dio.post(

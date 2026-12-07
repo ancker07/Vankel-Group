@@ -1,7 +1,22 @@
 import 'document.dart';
 
-/// Maps to backend's status strings: PENDING, DELAYED, COMPLETED
-enum InterventionStatus { pending, delayed, completed }
+/// Maps to backend's status strings: PENDING, DELAYED, PENDING_VALIDATION, COMPLETED.
+///
+/// [pendingValidation]: the technician finished and sent it to the admin ("Send to Admin"); it is in the admin's
+/// review queue until the admin approves it, which makes it [completed] ("Done").
+enum InterventionStatus {
+  pending('PENDING'),
+  delayed('DELAYED'),
+  pendingValidation('PENDING_VALIDATION'),
+  completed('COMPLETED');
+
+  /// The value the server uses.
+  final String apiValue;
+  const InterventionStatus(this.apiValue);
+
+  static InterventionStatus? fromApi(String? value) =>
+      InterventionStatus.values.where((s) => s.apiValue == value?.toUpperCase()).firstOrNull;
+}
 
 class Intervention {
   final String id;
@@ -64,6 +79,15 @@ class Intervention {
   final bool isMaintenance;
   final List<Document> documents;
 
+  /// The customer's job reference from the mission e-mail (AO-3008, O261234, 2026/1234...): in the report's title.
+  final String? reference;
+
+  /// When / by whom an admin approved the technician's work.
+  final DateTime? approvedAt;
+  final String? approvedByName;
+
+  bool get isPendingValidation => status == InterventionStatus.pendingValidation;
+
   const Intervention({
     required this.id,
     required this.title,
@@ -106,6 +130,9 @@ class Intervention {
     this.submittedAt,
     this.submittedByName,
     this.documents = const [],
+    this.reference,
+    this.approvedAt,
+    this.approvedByName,
   });
 
   Intervention copyWith({
@@ -148,6 +175,9 @@ class Intervention {
     String? interventionNumber,
     bool? isMaintenance,
     List<Document>? documents,
+    String? reference,
+    DateTime? approvedAt,
+    String? approvedByName,
   }) {
     return Intervention(
       id: id ?? this.id,
@@ -191,6 +221,9 @@ class Intervention {
       submittedAt: submittedAt ?? this.submittedAt,
       submittedByName: submittedByName ?? this.submittedByName,
       documents: documents ?? this.documents,
+      reference: reference ?? this.reference,
+      approvedAt: approvedAt ?? this.approvedAt,
+      approvedByName: approvedByName ?? this.approvedByName,
     );
   }
 }

@@ -4,6 +4,7 @@ import '../../auth/presentation/providers/auth_state_provider.dart';
 import '../../../core/error/error_text.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import '../../../core/router/mobile_access.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../report/presentation/widgets/latest_reports_section.dart';
@@ -21,6 +22,7 @@ class AdminDashboard extends ConsumerWidget {
     final l10n = AppLocalizations.of(context)!;
     final canSeeMissions = ref.watch(authStateProvider).user?.can('missions.view') ?? false;
     final seesReports = ref.watch(authStateProvider).user?.seesReports ?? false;
+    final seesReviewQueue = ref.watch(authStateProvider).user?.seesReviewQueue ?? false;
     final missionsAsync = ref.watch(missionListProvider);
     final interventionsAsync = ref.watch(interventionListProvider);
 
@@ -46,6 +48,9 @@ class AdminDashboard extends ConsumerWidget {
           final completedInterventions = interventions
               .where((i) => i.status == InterventionStatus.completed)
               .length;
+          final toValidate = interventions
+              .where((i) => i.status == InterventionStatus.pendingValidation)
+              .length;
 
           return RefreshIndicator(
             onRefresh: () => ref.read(workDataRefresherProvider).pull(),
@@ -69,6 +74,17 @@ class AdminDashboard extends ConsumerWidget {
                     mainAxisSpacing: 16,
                     childAspectRatio: 1.5,
                     children: [
+                      // the admin's review queue: technicians' finished work waiting for validation
+                      if (seesReviewQueue)
+                        _buildStatCard(
+                          context,
+                          title: l10n.toValidate,
+                          value: toValidate.toString(),
+                          icon: Icons.fact_check_outlined,
+                          color: Colors.amber,
+                          highlight: toValidate > 0,
+                          onTap: () => context.push('/admin/dashboard/validation'),
+                        ),
                       if (canSeeMissions)
                         _buildStatCard(
                           context,
@@ -120,12 +136,14 @@ class AdminDashboard extends ConsumerWidget {
     required String value,
     required IconData icon,
     required Color color,
+    bool highlight = false,
+    VoidCallback? onTap,
   }) {
-    return Container(
+    final card = Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppTheme.zinc950,
-        border: Border.all(color: AppTheme.zinc800),
+        color: highlight ? color.withValues(alpha: 0.08) : AppTheme.zinc950,
+        border: Border.all(color: highlight ? color.withValues(alpha: 0.6) : AppTheme.zinc800),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Column(
@@ -159,6 +177,7 @@ class AdminDashboard extends ConsumerWidget {
         ],
       ),
     );
+    return onTap == null ? card : InkWell(borderRadius: BorderRadius.circular(16), onTap: onTap, child: card);
   }
 }
 

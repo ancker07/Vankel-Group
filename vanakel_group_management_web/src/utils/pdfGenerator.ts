@@ -1,7 +1,9 @@
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
 import { Intervention, Building, Professional, Syndic, Language } from '@/types';
-import { TRANSLATIONS, DELAY_REASONS } from '@/utils/constants';
+import { DELAY_REASONS } from '@/utils/constants';
+import { reportPhotoDocuments } from '@/lib/interventionSync';
+import headerLogo from '@/assets/report_header_logo.jpg';
 
 // Extending jsPDF with autotable plugin
 declare module 'jspdf' {
@@ -11,10 +13,6 @@ declare module 'jspdf' {
 }
 
 const DATE_LOCALES: Record<string, string> = { EN: 'en-GB', FR: 'fr-BE', NL: 'nl-BE' };
-
-const MARGIN = 15;
-const BOTTOM_MARGIN = 22; // keeps text clear of the footer
-const LINE = 5;
 
 /**
  * jsPDF's built-in fonts only cover Latin-1. Emails and notes often contain
@@ -101,6 +99,82 @@ const shrinkImage = (dataUrl: string, maxSide = 1400, quality = 0.82): Promise<s
         img.src = dataUrl;
     });
 
+/** The report's labels (the PDF follows the selected language, like the app's report). */
+const REPORT_LABELS: Record<Language, Record<string, string>> = {
+    FR: {
+        reportTitle: 'Rapport Vanakel Group',
+        reference: 'Référence',
+        date: "Date d'intervention",
+        address: 'Adresse',
+        manager: 'Gestionnaire',
+        technician: 'Technicien',
+        description: 'Description de la demande',
+        technicianReport: 'Rapport du technicien',
+        delay: 'Motif du retard',
+        delayReason: 'Motif',
+        newDate: 'Nouvelle date',
+        photoAnnex: 'ANNEXE PHOTOGRAPHIQUE',
+        photo: 'Photo',
+    },
+    NL: {
+        reportTitle: 'Rapport Vanakel Group',
+        reference: 'Referentie',
+        date: 'Datum van interventie',
+        address: 'Adres',
+        manager: 'Beheerder',
+        technician: 'Technicus',
+        description: 'Beschrijving van de aanvraag',
+        technicianReport: 'Verslag van de technicus',
+        delay: 'Reden van vertraging',
+        delayReason: 'Reden',
+        newDate: 'Nieuwe datum',
+        photoAnnex: 'FOTOBIJLAGE',
+        photo: 'Foto',
+    },
+    EN: {
+        reportTitle: 'Report Vanakel Group',
+        reference: 'Reference',
+        date: 'Intervention date',
+        address: 'Address',
+        manager: 'Property manager',
+        technician: 'Technician',
+        description: 'Description of the request',
+        technicianReport: "Technician's report",
+        delay: 'Reason for delay',
+        delayReason: 'Reason',
+        newDate: 'New date',
+        photoAnnex: 'PHOTO APPENDIX',
+        photo: 'Photo',
+    },
+};
+
+const labelsFor = (lang: Language) => REPORT_LABELS[lang] || REPORT_LABELS.FR;
+
+/** "Rapport Vanakel Group AO-3008" (FR, NL) / "Report Vanakel Group AO-3008" (EN). */
+export const reportTitle = (lang: Language, reference?: string): string => {
+    const ref = pdfSafeText(reference).trim();
+    return ref ? `${labelsFor(lang).reportTitle} ${ref}` : labelsFor(lang).reportTitle;
+};
+
+/** "Rapport_Vanakel_Group_AO-3008.pdf": the customer's reference (else the intervention id), safe as a file name. */
+export const reportFileName = (intervention: Pick<Intervention, 'id' | 'reference'>, lang: Language): string => {
+    const name = pdfSafeText(intervention.reference).trim() || String(intervention.id ?? '');
+    const safe = name.replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+    return `${lang === 'EN' ? 'Report' : 'Rapport'}_Vanakel_Group_${safe || 'report'}.pdf`;
+};
+
+// The look of the client's own report (VANAKEL-GROUP SRL sample): brand green headings and rules, grey rows.
+const GREEN: [number, number, number] = [32, 136, 60];
+const INK: [number, number, number] = [38, 43, 46];
+const ROW_SHADE: [number, number, number] = [232, 236, 234];
+const COMPANY = 'VANAKEL-GROUP SRL';
+const COMPANY_ADDRESS = 'Excelsiorlaan 36-38 | 1930 Zaventem';
+const COMPANY_CONTACT = 'info@vanakelgroup.be | 0475 99 99 09';
+const LOGO_RATIO = 625 / 1228; // height / width of the report logo
+/** A description longer than this goes below the fields table (a table row cannot continue on the next page). */
+const MAX_DESCRIPTION_IN_TABLE = 700;
+
+/** Builds the intervention report, laid out like the client's sample report. */
 export const generateInterventionPDF = async (
     intervention: Intervention,
     building: Building | undefined,
@@ -109,265 +183,234 @@ export const generateInterventionPDF = async (
     lang: Language,
     logoBase64?: string,
     savePdf: boolean = true,
-    fileName?: string
+    fileName?: string,
+    /** Captions typed but not saved yet, by photo URL (they win over the saved captions) */
+    captions: Record<string, string> = {},
 ) => {
-    const t: any = TRANSLATIONS[lang] || TRANSLATIONS.EN;
+    const labels = labelsFor(lang);
     const doc = new jsPDF();
     const pageWidth = doc.internal.pageSize.getWidth();
     const pageHeight = doc.internal.pageSize.getHeight();
-    const contentWidth = pageWidth - MARGIN * 2;
+    const margin = 17;
+    const contentWidth = pageWidth - margin * 2;
+    const bottom = pageHeight - 30; // keeps text clear of the footer
 
-    let y = 0;
-
-    /** Starts a new page when `needed` mm do not fit any more. */
-    const ensureSpace = (needed: number) => {
-        if (y + needed > pageHeight - BOTTOM_MARGIN) {
-            doc.addPage();
-            y = MARGIN + 5;
-        }
-    };
-
-    /** Writes wrapped text line by line, continuing on the next page when needed. */
-    const writeParagraph = (text: unknown, x = MARGIN, width = contentWidth) => {
-        const clean = pdfSafeText(text).trim();
-        if (!clean) return;
-        const lines: string[] = doc.splitTextToSize(clean, width);
-        for (const line of lines) {
-            ensureSpace(LINE);
-            doc.text(line, x, y);
-            y += LINE;
-        }
-    };
-
-    const sectionHeading = (label: string, underline = 45) => {
-        ensureSpace(20);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(14);
-        doc.setTextColor(0, 0, 0);
-        doc.text(pdfSafeText(label), MARGIN, y);
-        doc.setDrawColor(200);
-        doc.line(MARGIN, y + 2, MARGIN + underline, y + 2);
-        doc.setFont('helvetica', 'normal');
-        y += 12;
-    };
-
-    const subHeading = (label: string, color: [number, number, number] = [0, 0, 0]) => {
-        ensureSpace(14);
-        doc.setFont('helvetica', 'bold');
-        doc.setFontSize(10);
-        doc.setTextColor(...color);
-        doc.text(pdfSafeText(label), MARGIN, y);
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(0);
-        y += 6;
-    };
-
-    const photoUrls = [...new Set([
-        ...(intervention.photos || []),
-        // only the pictures we attached to the intervention: the ones copied from the original
-        // request (client e-mail / mission) get the same timestamp as the intervention itself
-        ...(intervention.documents || [])
-            .filter(document => /^image\//i.test(document.type || '') || /\.(jpe?g|png|webp|gif)$/i.test(document.url || ''))
-            .filter(document => {
-                const attachedAt = new Date(document.timestamp as any).getTime();
-                const createdAt = new Date(intervention.createdAt as any).getTime();
-                return !Number.isFinite(attachedAt) || !Number.isFinite(createdAt) || attachedAt - createdAt > 5000;
-            })
-            .map(document => document.url),
-    ].filter(Boolean))];
-    const photos = (await Promise.all(photoUrls.map(async url => {
-        const dataUrl = await loadImageAsDataUrl(url);
-        return dataUrl ? shrinkImage(dataUrl) : undefined;
-    }))).filter((photo): photo is string => !!photo);
-
-    // 1. Header & Logo
-    if (logoBase64) {
-        try {
-            doc.addImage(logoBase64, imageFormat(logoBase64), MARGIN, 10, 35, 35);
-        } catch (e) {
-            console.warn('Failed to add logo to PDF', e);
-        }
-    }
-
-    doc.setFontSize(22);
-    doc.setTextColor(0, 0, 0);
-    doc.setFont('helvetica', 'bold');
-    doc.text('Vanakel Group', 60, 25);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(12);
-    doc.setTextColor(150, 150, 150);
-    doc.text('(SRL)', 115, 25);
-
-    doc.setFontSize(10);
-    doc.setTextColor(100);
-    doc.text('Excelsiorlaan 36-38, 1930 Zaventem', 60, 32);
-    doc.text('+32 475 99 99 09 | info@vanakelgroup.be', 60, 37);
-    doc.text('www.vanakelgroup.be', 60, 42);
-
-    doc.setDrawColor(200);
-    doc.line(MARGIN, 50, pageWidth - MARGIN, 50);
-
-    // 2. Report Title & Meta
-    doc.setFontSize(18);
-    doc.setTextColor(30, 30, 30);
-    doc.text(pdfSafeText(t.pdf_report_title || t.reports_title || 'Intervention Report'), MARGIN, 65);
-
-    const status = String(intervention.status || '');
-    doc.setFontSize(10);
-    doc.setTextColor(100);
-    doc.text(pdfSafeText(`${t.slip_id || 'Slip ID'}: ${intervention.id ?? ''}`), MARGIN, 75);
-    doc.text(pdfSafeText(`${t.created_at || 'Date'}: ${formatDate(intervention.createdAt || intervention.scheduledDate, lang)}`), MARGIN, 80);
-    doc.text(pdfSafeText(`${t.status || 'Status'}: ${t[`status_${status.toLowerCase()}`] || status}`), MARGIN, 85);
-
-    y = 100;
-    doc.setTextColor(0);
-
-    // 3. Intervention details (long descriptions continue on the next pages)
-    sectionHeading(t.interventionTitle || 'Intervention Details', 45);
-    doc.setFontSize(11);
-    doc.setFont('helvetica', 'bold');
-    writeParagraph(localizedField(intervention, 'title', lang));
-    y += 3;
-    doc.setFont('helvetica', 'normal');
-    writeParagraph(localizedField(intervention, 'description', lang));
-    y += 8;
-
-    // Technical / Admin notes
-    const adminNote =
+    const logo = (await loadImageAsDataUrl(headerLogo)) || logoBase64;
+    const reference = pdfSafeText(intervention.reference).trim();
+    const workDate = formatDate(intervention.completedAt || intervention.submittedAt || intervention.scheduledDate, lang);
+    const apiProfessional: any = (intervention as any).professional;
+    const technician = pdfSafeText(professional?.companyName || apiProfessional?.name || apiProfessional?.company_name).trim();
+    const syndicName = pdfSafeText(syndic?.companyName || intervention.extractedSyndicName).trim();
+    const manager = [syndicName, pdfSafeText(syndic?.contactPerson).trim()].filter(Boolean).join(' - ');
+    const city = pdfSafeText(building?.city).trim();
+    const street = pdfSafeText(building?.address).trim();
+    const address = [street, city && city.toLowerCase() !== 'unknown' && !street.toLowerCase().includes(city.toLowerCase()) ? city : '']
+        .filter(Boolean).join(', ');
+    const description = pdfSafeText(localizedField(intervention, 'description', lang)).trim();
+    const descriptionInTable = description.length <= MAX_DESCRIPTION_IN_TABLE && description.split('\n').length < 12;
+    const technicianReport = pdfSafeText(
         intervention.adminFeedback ||
         (intervention as any).admin_feedback ||
-        (intervention.notes && intervention.notes.length > 0 ? intervention.notes[intervention.notes.length - 1]?.content : '');
-    if (adminNote) {
-        subHeading(t.adminNote || 'Admin Note');
-        doc.setFontSize(10);
-        writeParagraph(adminNote);
-        y += 6;
-    }
+        (intervention.notes && intervention.notes.length > 0 ? intervention.notes[intervention.notes.length - 1]?.content : ''),
+    ).trim();
+    const isDelayed = String(intervention.status || '') === 'DELAYED';
+    const delayReason = delayReasonLabel(intervention.delayReason || (intervention as any).delay_reason, lang);
+    const delayDetails = pdfSafeText(intervention.delayDetails || (intervention as any).delay_details).trim();
 
-    // Delay details
-    const delayReason = intervention.delayReason || (intervention as any).delay_reason;
-    const delayDetails = intervention.delayDetails || (intervention as any).delay_details;
-    if (status === 'DELAYED' && (delayReason || delayDetails)) {
-        subHeading(t.delayTitle || 'Reason for delay', [230, 100, 0]);
-        doc.setFontSize(10);
-        if (delayReason) writeParagraph(`${t.delayReasonLabel || 'Reason'}: ${delayReasonLabel(delayReason, lang)}`);
-        if (delayDetails) writeParagraph(delayDetails);
-        y += 6;
-    }
+    // The photos: the ones just added (intervention.photos) and the ones taken for the work, each with its caption
+    const photoDocuments = reportPhotoDocuments(intervention, intervention.documents || []);
+    const photoSources = [
+        ...photoDocuments.map(d => ({ url: d.url, caption: captions[d.url] ?? d.caption ?? '' })),
+        ...(intervention.photos || []).map(url => ({ url, caption: captions[url] ?? '' })),
+    ].filter((p, index, all) => !!p.url && all.findIndex(o => o.url === p.url) === index);
+    const photos = (await Promise.all(photoSources.map(async source => {
+        const dataUrl = await loadImageAsDataUrl(source.url);
+        return dataUrl ? { image: await shrinkImage(dataUrl), caption: pdfSafeText(source.caption).replace(/\s+/g, ' ').trim() } : undefined;
+    }))).filter((photo): photo is { image: string; caption: string } => !!photo);
 
-    // On-site contact
-    const contact = [intervention.onSiteContactName, intervention.onSiteContactPhone, intervention.onSiteContactEmail].filter(Boolean);
-    if (contact.length > 0) {
-        subHeading(t.onSiteContactLabel || 'On-site contact');
-        doc.setFontSize(10);
-        writeParagraph(contact.join('  |  '));
-        y += 6;
-    }
-
-    y += 4;
-
-    // 4. Building information
-    if (building) {
-        sectionHeading(t.building_header || 'Building Information', 50);
-        doc.setFontSize(11);
-        writeParagraph(`${t.address || 'Address'}: ${building.address ?? ''}`);
-        if (building.city) writeParagraph(`${t.city || 'City'}: ${building.city}`);
-        y += 10;
-    }
-
-    // 5. Professional / Syndic details (two columns, kept together on one page)
-    if (professional || syndic) {
-        ensureSpace(40);
-        const leftX = MARGIN;
-        const rightX = pageWidth / 2 + 5;
-        const colWidth = pageWidth / 2 - MARGIN - 5;
-        const startY = y;
-
-        const column = (x: number, heading: string, party: { companyName?: string; contactPerson?: string; email?: string }) => {
-            let cy = startY;
-            doc.setFont('helvetica', 'bold');
-            doc.setFontSize(12);
-            doc.setTextColor(0);
-            doc.text(pdfSafeText(heading), x, cy);
-            doc.setFont('helvetica', 'normal');
-            doc.setFontSize(10);
-            cy += 7;
-            for (const value of [party.companyName, party.contactPerson, party.email]) {
-                const text = pdfSafeText(value).trim();
-                if (!text) continue;
-                for (const line of doc.splitTextToSize(text, colWidth) as string[]) {
-                    doc.text(line, x, cy);
-                    cy += LINE;
-                }
+    let y = 0;
+    const ensureSpace = (needed: number) => {
+        if (y + needed > bottom) {
+            doc.addPage();
+            y = margin + 5;
+        }
+    };
+    const setText = (size: number, bold = false, color: [number, number, number] = INK) => {
+        doc.setFont('helvetica', bold ? 'bold' : 'normal');
+        doc.setFontSize(size);
+        doc.setTextColor(...color);
+    };
+    /** Writes wrapped text line by line, continuing on the next page when needed. */
+    const writeParagraphs = (text: string, lineHeight = 5) => {
+        for (const paragraph of text.split('\n')) {
+            if (!paragraph.trim()) {
+                y += 2;
+                continue;
             }
-            return cy;
-        };
+            for (const line of doc.splitTextToSize(paragraph, contentWidth) as string[]) {
+                ensureSpace(lineHeight);
+                doc.text(line, margin, y);
+                y += lineHeight;
+            }
+            y += 1;
+        }
+    };
+    const drawLogo = (width: number, top: number) => {
+        if (!logo) return 0;
+        try {
+            const height = width * LOGO_RATIO;
+            doc.addImage(logo, imageFormat(logo), (pageWidth - width) / 2, top, width, height);
+            return height;
+        } catch (e) {
+            console.warn('Failed to add logo to PDF', e);
+            return 0;
+        }
+    };
 
-        const leftEnd = syndic ? column(leftX, t.syndic || 'Syndic', syndic) : startY;
-        const rightEnd = professional ? column(rightX, t.pro || 'Professional', professional) : startY;
-        y = Math.max(leftEnd, rightEnd, startY + 25) + 10;
+    // 1. Logo and title
+    y = 12 + drawLogo(72, 12) + 10;
+    setText(16, true);
+    for (const line of doc.splitTextToSize(reportTitle(lang, reference).toUpperCase(), contentWidth) as string[]) {
+        doc.text(line, margin, y);
+        y += 7;
+    }
+    y += 3;
+
+    // 2. The fields at the top: reference and request (from the mission e-mail), date, address, manager, technician
+    const rows: [string, string][] = [
+        [labels.reference, reference || '-'],
+        [labels.date, workDate || '-'],
+        [labels.address, address || '-'],
+        [labels.manager, manager || '-'],
+        ...(technician ? [[labels.technician, technician] as [string, string]] : []),
+        ...(description && descriptionInTable ? [[labels.description, description] as [string, string]] : []),
+    ];
+    const labelWidth = 52;
+    const valueWidth = contentWidth - labelWidth - 6;
+    rows.forEach(([label, value], index) => {
+        setText(10);
+        const lines = value.split('\n').flatMap(part => doc.splitTextToSize(part || ' ', valueWidth) as string[]);
+        const height = Math.max(1, lines.length) * 4.8 + 4;
+        ensureSpace(height);
+        if (index % 2 === 0) {
+            doc.setFillColor(...ROW_SHADE);
+            doc.rect(margin, y, contentWidth, height, 'F');
+        }
+        setText(10, true);
+        doc.text(pdfSafeText(label), margin + 3, y + 5.5);
+        setText(10);
+        lines.forEach((line, n) => doc.text(line, margin + labelWidth + 3, y + 5.5 + n * 4.8));
+        y += height;
+    });
+
+    if (description && !descriptionInTable) {
+        y += 6;
+        setText(10, true);
+        ensureSpace(10);
+        doc.text(pdfSafeText(labels.description), margin, y);
+        y += 6;
+        setText(10);
+        writeParagraphs(description);
     }
 
+    y += 5;
+    doc.setDrawColor(...GREEN);
+    doc.setLineWidth(0.6);
+    doc.line(margin, y, pageWidth - margin, y);
+    doc.setLineWidth(0.2);
+    y += 9;
+
+    // 3. The technician's report, then the delay
+    let section = 0;
+    const sectionTitle = (title: string) => {
+        ensureSpace(16);
+        setText(12.5, true, GREEN);
+        doc.text(`${++section}. ${pdfSafeText(title)}`, margin, y);
+        y += 7;
+        setText(10.5);
+    };
+    if (technicianReport) {
+        sectionTitle(labels.technicianReport);
+        writeParagraphs(technicianReport);
+        y += 4;
+    }
+    if (isDelayed && (delayReason || delayDetails || intervention.delayedRescheduleDate)) {
+        sectionTitle(labels.delay);
+        if (delayReason) writeParagraphs(`${labels.delayReason}: ${pdfSafeText(delayReason)}`);
+        if (delayDetails) writeParagraphs(delayDetails);
+        const newDate = formatDate(intervention.delayedRescheduleDate, lang);
+        if (newDate) writeParagraphs(`${labels.newDate}: ${newDate}`);
+    }
+
+    // 4. Photo annex: two photos per row, each caption directly under its photo
     if (photos.length > 0) {
-        sectionHeading(t.intervention_photos || t.photos || 'Intervention Photos', 55);
+        doc.addPage();
+        y = 12 + drawLogo(44, 12) + 9;
+        setText(14, true);
+        doc.text(pdfSafeText(labels.photoAnnex), margin, y);
+        y += 5.5;
+        setText(9, false, [90, 95, 98]);
+        const subtitle = [[address, reference].filter(Boolean).join(' - '), workDate].filter(Boolean).join(' | ');
+        if (subtitle) doc.text(subtitle, margin, y);
+        y += 9;
 
-        // One picture is shown large; two or more go in a two-column grid, each fitted into its cell
-        // without stretching, with a small label. Rows move to a new page when they do not fit.
-        const columns = photos.length === 1 ? 1 : 2;
-        const gap = 6;
-        const cellWidth = (contentWidth - gap * (columns - 1)) / columns;
-        const maxImageHeight = columns === 1 ? 150 : 85;
-        const captionHeight = 6;
-        const label = pdfSafeText(t.photo || 'Photo');
+        const gap = 8;
+        const cellWidth = (contentWidth - gap) / 2;
+        const maxImageHeight = 88;
+        const prepared = photos.map((photo, index) => {
+            try {
+                const properties = doc.getImageProperties(photo.image);
+                const scale = Math.min(cellWidth / properties.width, maxImageHeight / properties.height);
+                const caption = photo.caption ? `${labels.photo} ${index + 1} - ${photo.caption}` : `${labels.photo} ${index + 1}`;
+                setText(9);
+                const captionLines = doc.splitTextToSize(caption, cellWidth) as string[];
+                return { ...photo, width: properties.width * scale, height: properties.height * scale, captionLines };
+            } catch (error) {
+                console.warn('Failed to add intervention photo to PDF', error);
+                return null;
+            }
+        }).filter((item): item is NonNullable<typeof item> => item !== null);
 
-        for (let rowStart = 0; rowStart < photos.length; rowStart += columns) {
-            const row = photos.slice(rowStart, rowStart + columns).map((photo, offset) => {
-                try {
-                    const properties = doc.getImageProperties(photo);
-                    const scale = Math.min(cellWidth / properties.width, maxImageHeight / properties.height);
-                    return { photo, number: rowStart + offset + 1, width: properties.width * scale, height: properties.height * scale };
-                } catch (error) {
-                    console.warn('Failed to add intervention photo to PDF', error);
-                    return null;
-                }
-            }).filter((item): item is { photo: string; number: number; width: number; height: number } => item !== null);
-            if (row.length === 0) continue;
-
-            const rowHeight = Math.max(...row.map(item => item.height)) + captionHeight;
-            ensureSpace(rowHeight + 6);
-
+        for (let start = 0; start < prepared.length; start += 2) {
+            const row = prepared.slice(start, start + 2);
+            const rowHeight = Math.max(...row.map(item => item.height + 4 + item.captionLines.length * 4.2));
+            ensureSpace(rowHeight + 8);
             row.forEach((item, column) => {
-                const cellX = MARGIN + column * (cellWidth + gap);
-                const imageX = cellX + (cellWidth - item.width) / 2;
-                doc.addImage(item.photo, imageFormat(item.photo), imageX, y, item.width, item.height);
-                doc.setDrawColor(210);
-                doc.rect(imageX, y, item.width, item.height);
-                doc.setFont('helvetica', 'normal');
-                doc.setFontSize(8);
-                doc.setTextColor(120);
-                doc.text(`${label} ${item.number}`, cellX + cellWidth / 2, y + item.height + 4.5, { align: 'center' });
-                doc.setTextColor(0);
+                const cellX = margin + column * (cellWidth + gap);
+                doc.addImage(item.image, imageFormat(item.image), cellX + (cellWidth - item.width) / 2, y, item.width, item.height);
+                setText(9);
+                item.captionLines.forEach((line, n) =>
+                    doc.text(line, cellX + cellWidth / 2, y + item.height + 5 + n * 4.2, { align: 'center' }));
             });
-            y += rowHeight + 6;
+            y += rowHeight + 8;
         }
     }
 
-    // 6. Footer on every page
+    // 5. Footer: the company on the first page, one line and the page number on the others
     const pageCount = doc.getNumberOfPages();
-    const currentYear = new Date().getFullYear();
-    for (let i = 1; i <= pageCount; i++) {
-        doc.setPage(i);
-        doc.setFontSize(9);
-        doc.setTextColor(150);
-        const pageText = t.pdf_page_of
-            ? String(t.pdf_page_of).replace('{current}', String(i)).replace('{total}', String(pageCount))
-            : `Page ${i} of ${pageCount}`;
-        doc.text(pdfSafeText(pageText), pageWidth / 2, pageHeight - 10, { align: 'center' });
-        doc.text(`\u00A9 Vanakel Group (SRL) ${currentYear}`, MARGIN, pageHeight - 10);
+    for (let page = 1; page <= pageCount; page++) {
+        doc.setPage(page);
+        doc.setDrawColor(...GREEN);
+        doc.setLineWidth(0.5);
+        if (page === 1) {
+            doc.line(margin, pageHeight - 24, pageWidth - margin, pageHeight - 24);
+            setText(10, true, GREEN);
+            doc.text(COMPANY, pageWidth / 2, pageHeight - 18, { align: 'center' });
+            setText(8.5, false, [90, 95, 98]);
+            doc.text(COMPANY_ADDRESS, pageWidth / 2, pageHeight - 13.5, { align: 'center' });
+            doc.text(COMPANY_CONTACT, pageWidth / 2, pageHeight - 9.5, { align: 'center' });
+        } else {
+            doc.line(margin, pageHeight - 16, pageWidth - margin, pageHeight - 16);
+            setText(8.5, false, [90, 95, 98]);
+            doc.text(`${COMPANY} | ${COMPANY_CONTACT}`, pageWidth / 2, pageHeight - 11, { align: 'center' });
+            doc.text(String(page), pageWidth - margin, pageHeight - 7, { align: 'right' });
+        }
+        doc.setLineWidth(0.2);
     }
 
+    doc.setProperties({ title: reportTitle(lang, reference), author: COMPANY });
     if (savePdf) {
-        doc.save(fileName || `Intervention_Report_${intervention.id}_${new Date().toISOString().split('T')[0]}.pdf`);
+        doc.save(fileName || reportFileName(intervention, lang));
     }
 
     return doc;

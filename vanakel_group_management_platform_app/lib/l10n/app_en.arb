@@ -693,5 +693,30 @@
   "newBadge": "New",
   "@newBadge": {
     "description": "Badge on an intervention created less than 24 hours ago"
-  }
+  },
+  "statusPendingValidation": "Pending validation",
+  "toValidate": "To validate",
+  "reviewQueueEmpty": "Nothing to validate. Work the technicians send in appears here.",
+  "reviewQueueHint": "Check the technician's report, correct it if needed, then approve it.",
+  "approveWork": "Approve",
+  "approveConfirmTitle": "Approve this work?",
+  "approveConfirmBody": "The mission will be marked as Done and the final report will be created.",
+  "missionApprovedDone": "Approved: the mission is done.",
+  "finalReportReady": "Final report ready",
+  "finalReportHint": "Save it with the mission, or send it by e-mail to the customer.",
+  "viewReport": "View the report",
+  "saveReportPdf": "Save the PDF",
+  "emailReportPdf": "Send by e-mail",
+  "reportSavedWithMission": "Report saved with the mission.",
+  "reportNotSaved": "The report could not be saved. Please try again.",
+  "photoCaptionHint": "Caption (shown under the photo in the report)",
+  "@photoCaptionHint": {
+    "description": "Text field under each photo; the caption is printed under that photo in the PDF report"
+  },
+  "reportHeader": "Report header",
+  "reportHeaderHint": "Taken from the original mission e-mail.",
+  "reportReference": "Reference",
+  "requestDescription": "Description of the request",
+  "reportPhotos": "Photos in the report",
+  "waitingForValidationLocked": "Sent to the admin. It waits for validation and can no longer be changed."
 }

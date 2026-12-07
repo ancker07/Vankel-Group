@@ -32,6 +32,7 @@ class ApiConstants {
   static const String interventions = '/interventions';
   static const String interventionUpdate = '/interventions/{id}';
   static const String sendReport = '/interventions/{id}/send-report';
+  static const String approveIntervention = '/interventions/{id}/approve';
   static const String buildings = '/buildings';
   static const String syndics = '/syndics';
   static const String maintenancePlans = '/maintenance-plans';

@@ -57,7 +57,7 @@ class InterventionSubmissionTest extends TestCase
         $response = $this->save(['save_mode' => 'SUBMIT', 'status' => 'COMPLETED', 'admin_feedback' => 'Fuite réparée'])
             ->assertOk()
             ->assertJsonPath('submitted', true)
-            ->assertJsonPath('intervention.status', 'COMPLETED')
+            ->assertJsonPath('intervention.status', 'PENDING_VALIDATION') // done only once the admin approves it
             ->assertJsonPath('intervention.submitter.name', 'Tom');
 
         $fresh = $this->intervention->fresh();
@@ -132,7 +132,7 @@ class InterventionSubmissionTest extends TestCase
         Sanctum::actingAs($this->technician);
         $this->save(['save_mode' => 'SUBMIT', 'status' => 'COMPLETED'])->assertOk();
 
-        // locked: only an admin can change it now (existing rule, unchanged)
+        // locked while it waits for the admin's validation: only an admin can change it now
         $this->save(['save_mode' => 'SUBMIT', 'status' => 'COMPLETED', 'admin_feedback' => 'again'])->assertForbidden();
     }
 
@@ -179,7 +179,7 @@ class InterventionSubmissionTest extends TestCase
             'save_mode' => 'SUBMIT', 'status' => 'COMPLETED',
             'photos' => [\Illuminate\Http\UploadedFile::fake()->image('ok.jpg'), \Illuminate\Http\UploadedFile::fake()->create('virus.exe', 10)],
             'files' => [\Illuminate\Http\UploadedFile::fake()->create('too-big.pdf', 20000)],
-        ])->assertOk()->assertJsonPath('intervention.status', 'COMPLETED')
+        ])->assertOk()->assertJsonPath('intervention.status', 'PENDING_VALIDATION')
             ->assertJsonFragment(['warnings' => ['file virus.exe', 'file too-big.pdf']]);
 
         $fresh = $this->intervention->fresh();

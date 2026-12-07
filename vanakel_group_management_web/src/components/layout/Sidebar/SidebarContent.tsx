@@ -10,6 +10,8 @@ interface SidebarContentProps {
         ongoing: number;
         delayed: number;
         missions: number;
+        /** Work waiting for the admin's validation */
+        toValidate?: number;
     };
     t: any;
     isIngesting: boolean;
@@ -96,7 +98,8 @@ const SidebarContent: React.FC<SidebarContentProps> = ({
                             </div>
                         )}
                         {!isTechnician && can('interventions.view') && (
-                            <SidebarItem icon={<CheckCircle2 size={20} className="text-brand-green" />} label={t.end_of_mission || 'End of mission'} active={activeTab === 'completed'} onClick={() => handleTabClick('completed')} />
+                            // the badge: work sent in by technicians, waiting for the admin's validation (listed first there)
+                            <SidebarItem icon={<CheckCircle2 size={20} className="text-brand-green" />} label={t.end_of_mission || 'End of mission'} active={activeTab === 'completed'} onClick={() => handleTabClick('completed')} badge={can('interventions.reopen') ? stats.toValidate : undefined} />
                         )}
                         {!isTechnician && can('maintenance.view') && (
                             <SidebarItem icon={<RotateCcw size={20} className="text-orange-500" />} label={t.maintenance || 'Maintenance'} active={activeTab === 'entretien_list'} onClick={() => handleTabClick('entretien_list')} />

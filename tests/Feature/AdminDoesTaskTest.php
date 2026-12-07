@@ -61,19 +61,23 @@ class AdminDoesTaskTest extends TestCase
             'building_id' => $building->id, 'pro_id' => $technician->id, 'scheduled_date' => now(),
         ]);
 
-        // the phone sends a status, no date
+        // the phone sends a status, no date: finished work waits for the admin's validation, it is not closed yet
         Sanctum::actingAs($technician);
         $this->postJson("/api/interventions/{$intervention->id}", ['_method' => 'PUT', 'status' => 'COMPLETED', 'save_mode' => 'SUBMIT'])->assertOk();
-        $this->assertNotNull($intervention->fresh()->completed_at);
+        $this->assertNull($intervention->fresh()->completed_at);
 
         // what the phone fetches right after saving
         $listed = collect($this->getJson('/api/interventions')->assertOk()->json())->firstWhere('id', $intervention->id);
-        $this->assertSame('COMPLETED', $listed['status']);
-        $this->assertNotNull($listed['completed_at']);
+        $this->assertSame('PENDING_VALIDATION', $listed['status']);
+        $this->assertNull($listed['completed_at']);
         $this->assertNotNull($listed['updated_at']);
 
-        // reopened by an admin: no longer closed
+        // the admin approves it: now it is closed
         Sanctum::actingAs($this->makeUser('ADMIN'));
+        $this->postJson("/api/interventions/{$intervention->id}/approve")->assertOk();
+        $this->assertNotNull($intervention->fresh()->completed_at);
+
+        // reopened by an admin: no longer closed
         $this->putJson("/api/interventions/{$intervention->id}", ['status' => 'PENDING'])->assertOk();
         $this->assertNull($intervention->fresh()->completed_at);
 

@@ -297,7 +297,7 @@ class InterventionController extends Controller
     {
         $user = auth('sanctum')->user();
         
-        $query = Intervention::with(['documents', 'building', 'professional', 'syndic', 'submitter:id,name']);
+        $query = Intervention::with(['documents', 'building', 'professional', 'syndic', 'submitter:id,name', 'approver:id,name']);
 
         if ($user && $user->isClient()) {
             $query->where(function ($q) use ($user) {
@@ -314,7 +314,7 @@ class InterventionController extends Controller
     public function getInterventionById($id)
     {
         $user = auth('sanctum')->user();
-        $query = Intervention::with(['documents', 'building', 'professional', 'syndic', 'submitter:id,name']);
+        $query = Intervention::with(['documents', 'building', 'professional', 'syndic', 'submitter:id,name', 'approver:id,name']);
 
         if ($user && $user->isClient()) {
             $query->where(function ($q) use ($user) {
@@ -403,6 +403,8 @@ class InterventionController extends Controller
                     'on_site_contact_phone' => $mission->on_site_contact_phone,
                     'on_site_contact_email' => $mission->on_site_contact_email,
                     'extracted_syndic_name' => $mission->extracted_syndic_name,
+                    // the customer's job reference, shown in the title of the report ("Report Vanakel Group AO-3008")
+                    'reference' => \App\Support\MissionReference::clean($mission->reference) ?? $mission->reference,
                 ]);
 
                 // 4. Copy documents from mission to intervention
@@ -638,7 +640,7 @@ class InterventionController extends Controller
         if ($submissionKey && \Illuminate\Support\Facades\Cache::has($submissionKey)) {
             return response()->json([
                 'message' => __('Intervention updated successfully'),
-                'intervention' => $intervention->fresh()->load(['documents', 'building', 'professional', 'syndic', 'submitter:id,name']),
+                'intervention' => $intervention->fresh()->load(['documents', 'building', 'professional', 'syndic', 'submitter:id,name', 'approver:id,name']),
                 'report' => null,
                 'submitted' => true,
                 'duplicate' => true,
@@ -659,23 +661,33 @@ class InterventionController extends Controller
             'delayed_reschedule_date' => 'sometimes|nullable|date',
             'completed_at' => 'sometimes|nullable|date',
             'syndic_id' => 'sometimes|nullable|string',
+            'reference' => 'sometimes|nullable|string|max:100',
             ...($lenientFiles ? [] : \App\Support\UploadRules::fileFields()),
         ]);
 
         $oldStatus = $intervention->status;
         $oldProId = $intervention->pro_id;
+        $isReviewer = (bool) $actingUser?->hasPermission('interventions.reopen');
 
         // "Send to Admin": the technician hands the work over for review. Only Completed or Delayed
         // can be sent, and a delay needs its reason. (Checked first: nothing is changed if it fails.)
         $submitting = $request->input('save_mode') === 'SUBMIT';
         if ($submitting) {
             $target = strtoupper((string) ($validated['status'] ?? $oldStatus));
-            if (!in_array($target, ['COMPLETED', 'DELAYED'], true)) {
+            if (!in_array($target, ['COMPLETED', 'DELAYED', Intervention::PENDING_VALIDATION], true)) {
                 return response()->json(['success' => false, 'message' => __('Choose Completed or Delayed before sending to the admin.')], 422);
             }
             if ($target === 'DELAYED' && trim((string) ($validated['delay_reason'] ?? $intervention->delay_reason)) === '') {
                 return response()->json(['success' => false, 'message' => __('Select the reason for the delay before sending to the admin.')], 422);
             }
+        }
+
+        // Finished work of a technician is never "done" straight away: it waits for an admin to validate it
+        // (Pending Validation, in the admin's review queue). Only the admin's approval makes it Completed.
+        if (!$isReviewer && $this->isFieldWorker($actingUser)
+            && in_array(strtoupper((string) ($validated['status'] ?? '')), ['COMPLETED', Intervention::PENDING_VALIDATION], true)) {
+            $validated['status'] = Intervention::PENDING_VALIDATION;
+            $submitting = true;
         }
 
         // Status can be changed by admins / super admins, and by the field worker the
@@ -692,9 +704,9 @@ class InterventionController extends Controller
             }
         }
 
-        // A field worker updates the job, not who it is assigned to / for / when
+        // A field worker updates the job, not who it is assigned to / for / when (nor the customer's reference)
         if ($isFieldWorker) {
-            unset($validated['pro_id'], $validated['syndic_id'], $validated['scheduled_date']);
+            unset($validated['pro_id'], $validated['syndic_id'], $validated['scheduled_date'], $validated['reference']);
         }
 
         // A completed mission is locked: only roles with interventions.reopen (admin) may change it
@@ -703,6 +715,18 @@ class InterventionController extends Controller
                 'success' => false,
                 'message' => __('This mission is completed. Only an admin can change it.'),
             ], 403);
+        }
+
+        // Work sent in for validation is the admin's to check: the technician cannot change it meanwhile
+        if ($oldStatus === Intervention::PENDING_VALIDATION && !$isReviewer) {
+            return response()->json([
+                'success' => false,
+                'message' => __('This work is waiting for the admin\'s validation. Only an admin can change it.'),
+            ], 403);
+        }
+
+        if (array_key_exists('reference', $validated)) {
+            $validated['reference'] = trim((string) $validated['reference']) ?: null;
         }
 
         if (($validated['status'] ?? null) === 'COMPLETED' && $oldStatus !== 'COMPLETED'
@@ -737,21 +761,32 @@ class InterventionController extends Controller
         // The closing date follows the status, whichever app saved it (the phone does not send one)
         if (isset($updateData['status']) && $updateData['status'] !== $oldStatus) {
             if ($updateData['status'] === 'COMPLETED') {
-                $updateData['completed_at'] = !empty($updateData['completed_at']) ? $updateData['completed_at'] : now()->toDateTimeString();
-            } elseif ($oldStatus === 'COMPLETED') {
-                $updateData['completed_at'] = null;
+                // approved work was finished when the technician sent it in
+                $finishedAt = $oldStatus === Intervention::PENDING_VALIDATION && $intervention->submitted_at ? $intervention->submitted_at->toDateTimeString() : now()->toDateTimeString();
+                $updateData['completed_at'] = !empty($updateData['completed_at']) ? $updateData['completed_at'] : $finishedAt;
+            } elseif ($oldStatus === 'COMPLETED' || $updateData['status'] === Intervention::PENDING_VALIDATION) {
+                $updateData['completed_at'] = null; // not done until an admin approves it
             }
         }
 
         $intervention->update($updateData);
 
+        // An admin who moves work from "Pending Validation" to "Completed" with a normal save (the website) approves it
+        $approvedNow = $isReviewer && $oldStatus === Intervention::PENDING_VALIDATION && $intervention->status === 'COMPLETED';
+        $technicianId = $intervention->submitted_by;
+
         // The hand-over to the admin is the most important part: it is recorded right after the status, before anything
         // that could fail (files, notifications).
         if ($submitting) {
             $intervention->update(['submitted_at' => now(), 'submitted_by' => $actor?->id]);
-        } elseif ($intervention->submitted_at && $actor?->hasPermission('interventions.reopen')
-            && ($request->has('save_mode') || array_key_exists('status', $validated))) {
+        } elseif ($intervention->submitted_at && $isReviewer
+            && ($request->has('save_mode') || array_key_exists('status', $validated))
+            && $intervention->status !== Intervention::PENDING_VALIDATION) {
+            // reviewed: approved, sent back to the technician, or marked delayed (an admin's edit during the review keeps it waiting)
             $intervention->update(['submitted_at' => null, 'submitted_by' => null]);
+        }
+        if ($approvedNow) {
+            $intervention->update(['approved_at' => now(), 'approved_by' => $actor?->id]);
         }
 
         // From here the save has happened: remember this submission, so a retry of it (the answer was lost) is answered
@@ -763,24 +798,10 @@ class InterventionController extends Controller
         // Everything below is best effort: it is logged when it fails, but the save has happened and is reported as done.
         $warnings = [];
 
-        // Notify Syndic about Status Update
-        if (isset($updateData['status']) && $updateData['status'] !== $oldStatus && $intervention->syndic_id) {
-            $this->bestEffort(function () use ($intervention, $updateData) {
-                $syndic = User::find($intervention->syndic_id);
-                if ($syndic) {
-                    $newStatus = $updateData['status'];
-                    $this->pushNotificationService->notifyUser(
-                        $syndic,
-                        'intervention_update',
-                        fn (string $locale) => [
-                            'title' => \App\Support\MessageText::field($intervention, 'title', $locale),
-                            'status' => \App\Support\MessageText::word('status', $newStatus, $locale),
-                        ],
-                        ['type' => 'intervention', 'intervention_id' => $intervention->id],
-                        'intervention'
-                    );
-                }
-            }, 'syndic notification', $warnings);
+        // Notify Syndic about Status Update (work waiting for validation is not news for the syndic yet: they hear
+        // about it once the admin approved it)
+        if (isset($updateData['status']) && $updateData['status'] !== $oldStatus && $updateData['status'] !== Intervention::PENDING_VALIDATION) {
+            $this->bestEffort(fn () => $this->notifySyndicOfStatus($intervention, $updateData['status']), 'syndic notification', $warnings);
         }
 
         // Record the assignment history and notify the newly assigned user
@@ -800,32 +821,15 @@ class InterventionController extends Controller
             }, 'assignment history', $warnings);
         }
 
-        // Uploads: a technician's bad file is skipped and reported; each file is stored on its own so one failure
-        // does not lose the others.
-        $photoFiles = $request->file('photos') ?? [];
-        $documentFiles = $request->file('files') ?? [];
-        $skippedFiles = [];
-        if ($lenientFiles) {
-            [$photoFiles, $documentFiles, $skippedFiles] = $this->acceptableUploads($request);
-        }
-        foreach ([['photos', (array) $photoFiles], ['documents', (array) $documentFiles]] as [$folder, $uploads]) {
-            foreach ($uploads as $file) {
-                $this->bestEffort(function () use ($intervention, $file, $folder) {
-                    $path = $file->store($folder, 'public');
-                    $intervention->documents()->create([
-                        'file_path' => $path,
-                        'file_name' => $file->getClientOriginalName(),
-                        'file_type' => $file->getClientMimeType(),
-                    ]);
-                }, 'file ' . $file->getClientOriginalName(), $warnings);
-            }
-        }
-        foreach ($skippedFiles as $name) {
-            $warnings[] = 'file ' . $name;
-        }
+        // Uploads (with their captions) and caption edits of photos already there
+        $this->storeUploads($request, $intervention, $lenientFiles, $warnings);
+        $this->bestEffort(fn () => $this->applyDocumentCaptions($request, $intervention), 'photo captions', $warnings);
 
         if ($submitting) {
             $this->bestEffort(fn () => $this->notifyReviewers($intervention->fresh(), $actor), 'notification to the admins', $warnings);
+        }
+        if ($approvedNow) {
+            $this->bestEffort(fn () => $this->notifyTechnicianOfApproval($intervention, $technicianId, $actor), 'notification to the technician', $warnings);
         }
 
         // "Save & send e-mail": the report goes out right after the save (the phone only sends
@@ -839,11 +843,172 @@ class InterventionController extends Controller
 
         return response()->json([
             'message' => __('Intervention updated successfully'),
-            'intervention' => $intervention->fresh()->load(['documents', 'building', 'professional', 'syndic', 'submitter:id,name']),
+            'intervention' => $intervention->fresh()->load(['documents', 'building', 'professional', 'syndic', 'submitter:id,name', 'approver:id,name']),
             'report' => $report,
             'submitted' => $submitting,
             'warnings' => $warnings,
         ]);
+    }
+
+    /**
+     * The admin approves the technician's work: it becomes Completed ("Done"). The admin may correct the report in
+     * the same request (technical observations, the customer's reference, the on-site contact, photo captions, extra
+     * photos / files). The app then builds the final PDF and lets the admin save or e-mail it.
+     *
+     * A repeat of an approval whose answer was lost is answered "done" again.
+     */
+    public function approveIntervention(Request $request, $id)
+    {
+        $intervention = Intervention::findOrFail($id);
+        $actor = $request->user();
+
+        if ($intervention->status === 'COMPLETED' && $intervention->approved_at) {
+            return response()->json([
+                'message' => __('Intervention approved.'),
+                'intervention' => $this->withDetails($intervention),
+                'already_approved' => true,
+                'warnings' => [],
+            ]);
+        }
+        if ($intervention->status !== Intervention::PENDING_VALIDATION) {
+            return response()->json(['success' => false, 'message' => __('Only work waiting for validation can be approved.')], 422);
+        }
+
+        $validated = $request->validate([
+            'admin_feedback' => 'sometimes|nullable|string',
+            'reference' => 'sometimes|nullable|string|max:100',
+            'on_site_contact_name' => 'sometimes|nullable|string',
+            'on_site_contact_phone' => 'sometimes|nullable|string',
+            'on_site_contact_email' => 'sometimes|nullable|string',
+            ...\App\Support\UploadRules::fileFields(),
+        ]);
+        $edits = array_diff_key($validated, array_flip(['files', 'photos']));
+        if (array_key_exists('reference', $edits)) {
+            $edits['reference'] = trim((string) $edits['reference']) ?: null;
+        }
+
+        $technicianId = $intervention->submitted_by;
+        $intervention->update($edits + [
+            'status' => 'COMPLETED',
+            'completed_at' => $intervention->submitted_at ?? now(), // when the technician finished the work
+            'approved_at' => now(),
+            'approved_by' => $actor?->id,
+            'submitted_at' => null,
+            'submitted_by' => null,
+        ]);
+
+        // the approval is saved: what follows never undoes it
+        $warnings = [];
+        $this->storeUploads($request, $intervention, false, $warnings);
+        $this->bestEffort(fn () => $this->applyDocumentCaptions($request, $intervention), 'photo captions', $warnings);
+        $this->bestEffort(fn () => $this->notifyTechnicianOfApproval($intervention, $technicianId, $actor), 'notification to the technician', $warnings);
+        $this->bestEffort(fn () => $this->notifySyndicOfStatus($intervention, 'COMPLETED'), 'syndic notification', $warnings);
+
+        return response()->json([
+            'message' => __('Intervention approved.'),
+            'intervention' => $this->withDetails($intervention),
+            'already_approved' => false,
+            'warnings' => $warnings,
+        ]);
+    }
+
+    private function withDetails(Intervention $intervention): Intervention
+    {
+        return $intervention->fresh()->load(['documents', 'building', 'professional', 'syndic', 'submitter:id,name', 'approver:id,name']);
+    }
+
+    /**
+     * Stores the uploaded photos and files. A photo's caption comes in photo_captions[<file name>] (by name, so a file
+     * left out on the way never shifts the captions of the others). With [$lenient] (a technician's phone) a bad
+     * file is skipped and reported; each file is stored on its own so one failure does not lose the others.
+     */
+    private function storeUploads(Request $request, Intervention $intervention, bool $lenient, array &$warnings): void
+    {
+        $photoFiles = $request->file('photos') ?? [];
+        $documentFiles = $request->file('files') ?? [];
+        $skippedFiles = [];
+        if ($lenient) {
+            [$photoFiles, $documentFiles, $skippedFiles] = $this->acceptableUploads($request);
+        }
+        $captions = $request->input('photo_captions');
+        $captions = is_array($captions) ? $captions : [];
+
+        foreach ([['photos', (array) $photoFiles], ['documents', (array) $documentFiles]] as [$folder, $uploads]) {
+            foreach ($uploads as $file) {
+                $this->bestEffort(function () use ($intervention, $file, $folder, $captions) {
+                    $path = $file->store($folder, 'public');
+                    $intervention->documents()->create([
+                        'file_path' => $path,
+                        'file_name' => $file->getClientOriginalName(),
+                        'file_type' => $file->getClientMimeType(),
+                        'caption' => $folder === 'photos' ? $this->cleanCaption($captions[$file->getClientOriginalName()] ?? null) : null,
+                    ]);
+                }, 'file ' . $file->getClientOriginalName(), $warnings);
+            }
+        }
+        foreach ($skippedFiles as $name) {
+            $warnings[] = 'file ' . $name;
+        }
+    }
+
+    /** document_captions[<document id>] = text: the caption under that photo in the report (empty removes it). */
+    private function applyDocumentCaptions(Request $request, Intervention $intervention): void
+    {
+        $captions = $request->input('document_captions');
+        if (!is_array($captions)) {
+            return;
+        }
+        foreach ($captions as $documentId => $caption) {
+            if (!ctype_digit((string) $documentId)) {
+                continue;
+            }
+            // only this intervention's own documents
+            $intervention->documents()->whereKey((int) $documentId)->update(['caption' => $this->cleanCaption($caption)]);
+        }
+    }
+
+    private function cleanCaption($value): ?string
+    {
+        if (!is_scalar($value)) {
+            return null;
+        }
+        $value = trim(mb_substr(preg_replace('/\s+/u', ' ', (string) $value), 0, 500));
+
+        return $value === '' ? null : $value;
+    }
+
+    private function notifySyndicOfStatus(Intervention $intervention, string $status): void
+    {
+        $syndic = $intervention->syndic_id ? User::find($intervention->syndic_id) : null;
+        if (!$syndic) {
+            return;
+        }
+        $this->pushNotificationService->notifyUser(
+            $syndic,
+            'intervention_update',
+            fn (string $locale) => [
+                'title' => \App\Support\MessageText::field($intervention, 'title', $locale),
+                'status' => \App\Support\MessageText::word('status', $status, $locale),
+            ],
+            ['type' => 'intervention', 'intervention_id' => $intervention->id],
+            'intervention'
+        );
+    }
+
+    /** Tells the technician who sent the work in that the admin approved it. */
+    private function notifyTechnicianOfApproval(Intervention $intervention, $technicianId, ?User $admin): void
+    {
+        $technician = $technicianId ? User::find($technicianId) : null;
+        if (!$technician || ($admin && (int) $technician->id === (int) $admin->id)) {
+            return;
+        }
+        $this->pushNotificationService->notifyUser(
+            $technician,
+            'intervention_approved',
+            fn (string $locale) => ['title' => \App\Support\MessageText::field($intervention, 'title', $locale)],
+            ['type' => 'intervention', 'intervention_id' => $intervention->id],
+            'intervention'
+        );
     }
 
     /** Tells the admins (everyone who may reopen / review interventions) that a technician sent work for review. */
@@ -859,7 +1024,8 @@ class InterventionController extends Controller
                 fn (string $locale) => [
                     'technician' => $technician?->name ?? '',
                     'title' => \App\Support\MessageText::field($intervention, 'title', $locale),
-                    'status' => \App\Support\MessageText::word('status', $intervention->status, $locale),
+                    // what the technician reported: finished work is "Completed" (it waits for validation)
+                    'status' => \App\Support\MessageText::word('status', $intervention->status === Intervention::PENDING_VALIDATION ? 'COMPLETED' : $intervention->status, $locale),
                 ],
                 ['type' => 'intervention', 'intervention_id' => $intervention->id, 'important' => '1'],
                 'intervention',

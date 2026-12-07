@@ -105,10 +105,14 @@ const SyndicDashboard: React.FC<SyndicDashboardProps> = ({
                                 <div className="flex items-center gap-4 shrink-0 pl-2">
                                     <div className={`px-2 md:px-3 py-1 bg-brand-green/10 border border-brand-green/20 rounded-lg hidden sm:block ${int.status === 'COMPLETED' ? 'bg-green-500/10 border-green-500/20 text-green-500' :
                                         int.status === 'DELAYED' ? 'bg-orange-500/10 border-orange-500/20 text-orange-500' :
+                                            int.status === 'PENDING_VALIDATION' ? 'bg-amber-500/10 border-amber-500/20 text-amber-400' :
                                             'bg-blue-500/10 border-blue-500/20 text-brand-green'
                                         }`}>
                                         <span className="text-[9px] md:text-[10px] font-black uppercase tracking-wider">
-                                            {int.status}
+                                            {int.status === 'COMPLETED' ? t.status_completed
+                                                : int.status === 'DELAYED' ? t.status_delayed
+                                                : int.status === 'PENDING_VALIDATION' ? t.status_pending_validation
+                                                : t.status_pending}
                                         </span>
                                     </div>
                                     <ChevronRight size={18} className="text-zinc-600 group-hover:text-brand-green transition-colors" />

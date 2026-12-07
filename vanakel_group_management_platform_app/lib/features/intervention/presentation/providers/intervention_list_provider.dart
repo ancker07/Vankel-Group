@@ -8,7 +8,9 @@ import '../../../auth/presentation/providers/auth_state_provider.dart';
 
 /// The intervention as it is after this save, so the phone shows it before (or without) the server's answer.
 Intervention withSavedFields(Intervention i, Map<String, String> fields, DateTime savedAt) {
-  final status = InterventionStatus.values.where((s) => s.name.toUpperCase() == fields['status']).firstOrNull;
+  var status = InterventionStatus.fromApi(fields['status']);
+  // finished work a technician sends in waits for the admin's validation (the server does the same)
+  if (fields['save_mode'] == 'SUBMIT' && status == InterventionStatus.completed) status = InterventionStatus.pendingValidation;
   return i.copyWith(
     status: status,
     adminFeedback: fields['admin_feedback'],
@@ -126,7 +128,7 @@ class InterventionListNotifier extends AsyncNotifier<List<Intervention>> {
 
   // Helper for simple status updates (backward compatibility)
   Future<void> updateStatus(String id, InterventionStatus status) async {
-    return updateIntervention(id, {'status': status.name.toUpperCase()});
+    return updateIntervention(id, {'status': status.apiValue});
   }
 
   Future<void> sendReport(String id, String type) async {

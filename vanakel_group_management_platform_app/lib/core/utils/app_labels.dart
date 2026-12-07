@@ -42,6 +42,8 @@ extension AppLabels on AppLocalizations {
         return inProgress;
       case InterventionStatus.delayed:
         return delayed;
+      case InterventionStatus.pendingValidation:
+        return statusPendingValidation;
       case InterventionStatus.completed:
         return completed;
     }

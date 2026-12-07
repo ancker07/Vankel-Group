@@ -50,6 +50,9 @@ const DashboardListModal: React.FC<DashboardListModalProps> = ({
     if (int.status === 'COMPLETED') {
       return <span className="text-[9px] font-black uppercase tracking-wider bg-green-500/10 text-green-500 px-1.5 py-0.5 rounded">{t.status_completed}</span>;
     }
+    if (int.status === 'PENDING_VALIDATION') {
+      return <span className="text-[9px] font-black uppercase tracking-wider bg-amber-500/10 text-amber-400 px-1.5 py-0.5 rounded">{t.status_pending_validation}</span>;
+    }
     return <span className="text-[9px] font-black uppercase tracking-wider bg-zinc-800 text-zinc-400 px-1.5 py-0.5 rounded">{t.ongoing}</span>;
   };
 

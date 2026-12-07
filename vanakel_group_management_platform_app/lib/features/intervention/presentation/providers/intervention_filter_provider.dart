@@ -74,12 +74,14 @@ class InterventionStatusCounts {
   final int pending;
   final int delayed;
   final int completed;
-  const InterventionStatusCounts({this.all = 0, this.pending = 0, this.delayed = 0, this.completed = 0});
+  final int pendingValidation;
+  const InterventionStatusCounts({this.all = 0, this.pending = 0, this.delayed = 0, this.completed = 0, this.pendingValidation = 0});
 
   int of(InterventionStatus? status) => switch (status) {
         null => all,
         InterventionStatus.pending => pending,
         InterventionStatus.delayed => delayed,
+        InterventionStatus.pendingValidation => pendingValidation,
         InterventionStatus.completed => completed,
       };
 }
@@ -117,5 +119,16 @@ final interventionStatusCountsProvider = Provider<InterventionStatusCounts>((ref
     pending: count(InterventionStatus.pending),
     delayed: count(InterventionStatus.delayed),
     completed: count(InterventionStatus.completed),
+    pendingValidation: count(InterventionStatus.pendingValidation),
   );
+});
+
+/// The admin's review queue: work the technicians finished and sent in, waiting for validation. The work that waits
+/// longest comes first.
+final reviewQueueProvider = Provider<AsyncValue<List<Intervention>>>((ref) {
+  return ref.watch(interventionListProvider).whenData((interventions) {
+    final queue = interventions.where((i) => i.status == InterventionStatus.pendingValidation).toList()
+      ..sort((a, b) => (a.submittedAt ?? a.updatedAt ?? a.scheduledDate).compareTo(b.submittedAt ?? b.updatedAt ?? b.scheduledDate));
+    return queue;
+  });
 });

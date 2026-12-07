@@ -11,12 +11,21 @@ class Intervention extends Model
     
     protected $appends = ['extractedSyndicName', 'contact_fallback', 'assigned_to_admin'];
 
-    protected $casts = ['submitted_at' => 'datetime'];
+    protected $casts = ['submitted_at' => 'datetime', 'approved_at' => 'datetime'];
+
+    /** Finished by the technician, waiting for an admin to check and approve it (then it is COMPLETED). */
+    public const PENDING_VALIDATION = 'PENDING_VALIDATION';
 
     /** The technician who sent this work to the admin for review. */
     public function submitter()
     {
         return $this->belongsTo(User::class, 'submitted_by');
+    }
+
+    /** The admin who validated the technician's work. */
+    public function approver()
+    {
+        return $this->belongsTo(User::class, 'approved_by');
     }
 
     public function building()

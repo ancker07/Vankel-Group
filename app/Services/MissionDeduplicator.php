@@ -225,7 +225,7 @@ class MissionDeduplicator
         }
 
         // fill gaps from the follow-up, never overwrite what is already there
-        $reference = $missionData['reference'] ?? null;
+        $reference = \App\Support\MissionReference::clean(is_string($missionData['reference'] ?? null) ? $missionData['reference'] : null);
         if (!$mission->reference && $reference) {
             $mission->reference = $reference;
         }

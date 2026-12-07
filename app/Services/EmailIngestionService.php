@@ -300,7 +300,12 @@ class EmailIngestionService
                         'source_type' => 'EMAIL',
                         'source_message_id' => $email->message_id,
                         'thread_id' => $email->thread_id ?: $email->message_id,
-                        'reference' => $missionData['reference'] ?? ($refs[0] ?? null),
+                        // the customer's job reference (several formats: AO-3008, O261234, "Réf. : 2026/1234"...)
+                        'reference' => \App\Support\MissionReference::best(
+                            is_string($missionData['reference'] ?? null) ? $missionData['reference'] : null,
+                            ...$conversation->pluck('subject')->prepend($email->subject)->all(),
+                            ...$conversation->pluck('body_text')->prepend($email->body_text)->all(),
+                        ) ?? ($refs[0] ?? null),
                         'possible_duplicate_of_id' => $duplicateFlag ? $duplicateFlag['mission']->id : null,
                         'duplicate_score' => $duplicateFlag ? $duplicateFlag['score'] : null,
                         'on_site_contact_name' => $missionData['contactOnSite']['name'] ?? null,

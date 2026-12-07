@@ -1,6 +1,6 @@
 
 import React from 'react';
-import { Clock, CheckCircle2, AlertCircle, Calendar, PauseCircle } from 'lucide-react';
+import { Clock, CheckCircle2, AlertCircle, Calendar, PauseCircle, BadgeCheck } from 'lucide-react';
 import { Language } from '@/types';
 import { usePermissions } from '@/lib/permissions';
 
@@ -10,16 +10,31 @@ interface StatsProps {
     ongoing: number;
     delayed: number;
     completed: number;
+    /** Work sent in by technicians, waiting for the admin's validation */
+    toValidate?: number;
   };
   t: any;
-  onCardClick: (type: 'MISSIONS' | 'ONGOING' | 'DELAYED' | 'COMPLETED') => void;
+  onCardClick: (type: 'MISSIONS' | 'ONGOING' | 'DELAYED' | 'COMPLETED' | 'VALIDATION') => void;
 }
 
 const DashboardStats: React.FC<StatsProps> = ({ stats, t, onCardClick }) => {
   // A role without the missions permission (a technician) has no missions tile
-  const showMissions = usePermissions()('missions.view');
+  const can = usePermissions();
+  const showMissions = can('missions.view');
+  // The review queue: only for the people who validate the technicians' work (admins)
+  const showToValidate = can('interventions.reopen') && stats.toValidate !== undefined;
+  const cards = 3 + (showMissions ? 1 : 0) + (showToValidate ? 1 : 0);
+  const columns = cards >= 5 ? 'sm:grid-cols-3 lg:grid-cols-5' : cards === 4 ? 'sm:grid-cols-4' : 'sm:grid-cols-3';
   return (
-    <div className={`grid grid-cols-2 ${showMissions ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-3 md:gap-4`}>
+    <div className={`grid grid-cols-2 ${columns} gap-3 md:gap-4`}>
+      {showToValidate && <StatCard
+        label={t.to_validate}
+        value={stats.toValidate || 0}
+        icon={<BadgeCheck size={18} className="text-amber-400 md:size-[20px]" />}
+        color={(stats.toValidate || 0) > 0 ? 'border-amber-500/60 ring-1 ring-amber-500/30' : 'border-amber-500/20'}
+        liveText={t.live}
+        onClick={() => onCardClick('VALIDATION')}
+      />}
       {showMissions && <StatCard
         label={t.kpi_missions}
         value={stats.missions}

@@ -1,5 +1,6 @@
 import '../../l10n/app_localizations.dart';
 import '../../features/intervention/presentation/completed_missions_screen.dart';
+import '../../features/intervention/presentation/review_queue_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:go_router/go_router.dart';
@@ -198,6 +199,10 @@ final routerProvider = Provider<GoRouter>((ref) {
                   GoRoute(
                     path: 'completed',
                     builder: (context, state) => const CompletedMissionsScreen(isAdmin: true),
+                  ),
+                  GoRoute(
+                    path: 'validation',
+                    builder: (context, state) => const ReviewQueueScreen(),
                   ),
                   GoRoute(
                     path: 'emails',

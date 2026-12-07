@@ -73,5 +73,8 @@
     "Mobile access is on.": "Mobiele toegang is ingeschakeld.",
     "Mobile access is off.": "Mobiele toegang is uitgeschakeld.",
     "This username is already taken.": "Deze gebruikersnaam is al in gebruik.",
-    "Your message has been sent successfully.": "Uw bericht is succesvol verzonden."
+    "Your message has been sent successfully.": "Uw bericht is succesvol verzonden.",
+    "This work is waiting for the admin's validation. Only an admin can change it.": "Dit werk wacht op de validatie van de beheerder. Alleen een beheerder kan het wijzigen.",
+    "Intervention approved.": "Interventie goedgekeurd.",
+    "Only work waiting for validation can be approved.": "Alleen werk dat op validatie wacht, kan worden goedgekeurd."
 }

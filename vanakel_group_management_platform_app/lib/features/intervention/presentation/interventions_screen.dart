@@ -805,6 +805,8 @@ class _InterventionCard extends StatelessWidget {
         return AppTheme.zinc500;   // gray — matches web's zinc badge
       case InterventionStatus.delayed:
         return AppTheme.brandOrange; // orange
+      case InterventionStatus.pendingValidation:
+        return Colors.amber; // waiting for the admin's validation
       case InterventionStatus.completed:
         return AppTheme.brandGreen;  // green
     }

@@ -7,7 +7,8 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import '../../features/intervention/domain/intervention.dart';
 
-/// Builds the intervention report PDF on the phone and opens it.
+/// Builds the intervention report PDF on the phone ("Rapport Vanakel Group <reference>", laid out like the
+/// client's sample report) and opens it.
 ///
 /// Fonts: the PDF package's built-in fonts only cover a few Western characters
 /// (typographic quotes, € and accented text from emails would come out blank),
@@ -95,13 +96,46 @@ class PdfService {
     return '';
   }
 
-  /// "Intervention_Report_<id>.pdf" with only characters that are safe in a file name.
-  static String fileNameFor(String id) {
-    final safe = id.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_');
-    return 'Intervention_Report_${safe.isEmpty ? 'report' : safe}.pdf';
+  /// The report's title: "Report Vanakel Group AO-3008" (EN) / "Rapport Vanakel Group AO-3008" (FR, NL).
+  static String reportTitle(String lang, String? reference) {
+    final ref = clean(reference);
+    final title = _getLabels(lang)['reportTitle']!;
+    return ref.isEmpty ? title : '$title $ref';
   }
 
+  /// "Rapport_Vanakel_Group_AO-3008.pdf" (the customer's reference, else the intervention id), with only
+  /// characters that are safe in a file name.
+  static String fileNameFor(String id, {String? reference, String lang = 'fr'}) {
+    final name = clean(reference).isNotEmpty ? clean(reference) : id;
+    final safe = name.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '');
+    final prefix = lang.toLowerCase() == 'en' ? 'Report_Vanakel_Group' : 'Rapport_Vanakel_Group';
+    return '${prefix}_${safe.isEmpty ? 'report' : safe}.pdf';
+  }
+
+  // The look of the client's own report (VANAKEL-GROUP SRL sample): brand green headings and rules, grey rows.
+  static final _green = PdfColor.fromInt(0xFF20883C);
+  static final _ink = PdfColor.fromInt(0xFF262B2E);
+  static final _rowShade = PdfColor.fromInt(0xFFE8ECEA);
+  static const _company = 'VANAKEL-GROUP SRL';
+  static const _companyAddress = 'Excelsiorlaan 36-38 | 1930 Zaventem';
+  static const _companyContact = 'info@vanakelgroup.be | 0475 99 99 09';
+
+  /// The height of [image] shown [width] wide, at most [max] (a photo without known size gets [max]).
+  static double _photoHeight(pw.ImageProvider image, double width, double max) {
+    final w = image.width, h = image.height;
+    if (w == null || h == null || w <= 0 || h <= 0) return max;
+    final height = width * h / w;
+    return height > max ? max : height;
+  }
+
+  /// A description longer than this goes below the fields table (a table row cannot continue on the next page).
+  static const _maxDescriptionInTable = 700;
+
   /// Builds the PDF document bytes (no file or UI access, so it can be tested).
+  ///
+  /// Layout (the client's sample): logo, the title "Rapport Vanakel Group <reference>", a table of fields (reference,
+  /// date, address, manager, technician and the description of the request from the original e-mail), the
+  /// technician's report in numbered sections, then a photo appendix with each photo's caption right under it.
   static Future<Uint8List> buildInterventionReport({
     required Intervention intervention,
     required dynamic building,
@@ -109,6 +143,7 @@ class PdfService {
     required dynamic syndic,
     required String lang,
     List<String> photoPaths = const [],
+    List<ReportPhoto> photos = const [],
   }) async {
     final labels = _getLabels(lang);
 
@@ -120,49 +155,45 @@ class PdfService {
     );
 
     pw.MemoryImage? logo;
-    try {
-      logo = pw.MemoryImage(
-        (await rootBundle.load(
-          'assets/images/report_logo.jpeg',
-        )).buffer.asUint8List(),
-      );
-    } catch (_) {
-      logo = null; // a missing logo must never block the report
+    for (final asset in const ['assets/images/report_header_logo.jpg', 'assets/images/report_logo.jpeg']) {
+      try {
+        logo = pw.MemoryImage((await rootBundle.load(asset)).buffer.asUint8List());
+        break;
+      } catch (_) {
+        // a missing logo must never block the report
+      }
     }
 
     final pdf = pw.Document(
       theme: pw.ThemeData.withFont(base: regular, bold: bold),
+      title: reportTitle(lang, intervention.reference),
+      author: _company,
     );
 
     // numeric pattern: needs no locale data (a named locale throws until intl is initialised)
     final dateFormat = DateFormat('dd/MM/yyyy');
+    final workDate = dateFormat.format(intervention.completedAt ?? intervention.submittedAt ?? intervention.scheduledDate);
+    final reference = clean(intervention.reference);
     final syndicName =
         _field(syndic, ['company_name', 'companyName', 'name']).isNotEmpty
         ? _field(syndic, ['company_name', 'companyName', 'name'])
         : clean(intervention.syndicName ?? intervention.extractedSyndicName);
+    final syndicPerson = _field(syndic, ['contact_person', 'contactPerson']);
     final proName =
-        _field(professional, ['company_name', 'companyName', 'name']).isNotEmpty
-        ? _field(professional, ['company_name', 'companyName', 'name'])
+        _field(professional, ['name', 'company_name', 'companyName']).isNotEmpty
+        ? _field(professional, ['name', 'company_name', 'companyName'])
         : clean(intervention.professionalName);
     final city = _field(building, ['city']).isNotEmpty
         ? _field(building, ['city'])
         : clean(intervention.city);
-    final contact = [
-      intervention.onSiteContactName,
-      intervention.onSiteContactPhone,
-      intervention.onSiteContactEmail,
-    ].map(clean).where((e) => e.isNotEmpty).join('  |  ');
+    final address = [
+      clean(intervention.address),
+      if (city.isNotEmpty && city.toLowerCase() != 'unknown' && !clean(intervention.address).toLowerCase().contains(city.toLowerCase())) city,
+    ].where((e) => e.isNotEmpty && e != 'No Address').join(', ');
     final isDelayed = intervention.status == InterventionStatus.delayed;
     final delayReason = delayReasonLabel(intervention.delayReason, lang);
     final delayDetails = clean(intervention.delayDetails);
-    final adminNote = clean(intervention.adminFeedback);
-    final title = pick(
-      lang,
-      en: intervention.titleEn,
-      fr: intervention.titleFr,
-      nl: intervention.titleNl,
-      fallback: intervention.title,
-    );
+    final technicianReport = clean(intervention.adminFeedback);
     final description = pick(
       lang,
       en: intervention.descriptionEn,
@@ -170,33 +201,83 @@ class PdfService {
       nl: intervention.descriptionNl,
       fallback: intervention.description,
     );
-    final documents = intervention.documents
-        .map((d) => clean(d.fileName))
-        .where((e) => e.isNotEmpty)
-        .toList();
-    final photos = <pw.MemoryImage>[];
+    final descriptionInTable = description.length <= _maxDescriptionInTable && '\n'.allMatches(description).length < 12;
+
+    final images = <({pw.MemoryImage image, String caption})>[];
+    for (final photo in photos) {
+      try {
+        if (photo.bytes.isNotEmpty) images.add((image: pw.MemoryImage(photo.bytes), caption: clean(photo.caption)));
+      } catch (_) {} // a picture the PDF cannot read is left out, the report still goes
+    }
     for (final path in photoPaths) {
       try {
         final bytes = await File(path).readAsBytes();
-        if (bytes.isNotEmpty) photos.add(pw.MemoryImage(bytes));
+        if (bytes.isNotEmpty) images.add((image: pw.MemoryImage(bytes), caption: ''));
       } catch (_) {}
     }
 
-    pw.Widget party(String title, String name, Map? source) {
-      final lines = [
-        name,
-        _field(source, ['contact_person', 'contactPerson']),
-        _field(source, ['email']),
-        _field(source, ['phone']),
-      ].where((e) => e.isNotEmpty).toList();
-      return pw.Expanded(
+    // ---- building blocks -------------------------------------------------------------------------------------
+    const bodyStyle = pw.TextStyle(fontSize: 10.5, lineSpacing: 2.5);
+
+    pw.Widget fieldRow(String label, String value, int index) => pw.Container(
+          color: index.isEven ? _rowShade : null,
+          padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              pw.SizedBox(
+                width: 150,
+                child: pw.Text(label, style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold, color: _ink)),
+              ),
+              pw.Expanded(child: pw.Text(value, style: pw.TextStyle(fontSize: 10.5, color: _ink))),
+            ],
+          ),
+        );
+
+    // the description is split in lines so a long one can continue on the next page
+    List<pw.Widget> paragraphs(String text) => [
+          for (final line in text.split('\n'))
+            line.trim().isEmpty
+                ? pw.SizedBox(height: 6)
+                : pw.Paragraph(text: line, style: bodyStyle, margin: const pw.EdgeInsets.only(bottom: 2)),
+        ];
+
+    var sectionNumber = 0;
+    pw.Widget sectionTitle(String title) => pw.Padding(
+          padding: const pw.EdgeInsets.only(top: 14, bottom: 4),
+          child: pw.Text('${++sectionNumber}. $title',
+              style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold, color: _green)),
+        );
+
+    final fields = <(String, String)>[
+      (labels['reference']!, reference.isEmpty ? '—' : reference),
+      (labels['date']!, workDate),
+      if (address.isNotEmpty) (labels['address']!, address),
+      if (syndicName.isNotEmpty) (labels['manager']!, [syndicName, if (syndicPerson.isNotEmpty) syndicPerson].join(' – ')),
+      if (proName.isNotEmpty) (labels['technician']!, proName),
+      if (description.isNotEmpty && descriptionInTable) (labels['description']!, description),
+    ];
+
+    final photoWidth = (PdfPageFormat.a4.width - 2 * 48 - 20) / 2;
+    pw.Widget photoCell(int index) {
+      final photo = images[index];
+      final caption = photo.caption.isEmpty
+          ? '${labels['photo']!} ${index + 1}'
+          : '${labels['photo']!} ${index + 1} – ${photo.caption}';
+      return pw.SizedBox(
+        width: photoWidth,
         child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          crossAxisAlignment: pw.CrossAxisAlignment.center,
           children: [
-            _sectionHeader(title),
-            pw.SizedBox(height: 4),
-            for (final l in lines)
-              pw.Text(l, style: const pw.TextStyle(fontSize: 10)),
+            // sized to the photo itself (at most 250 high), so a wide photo leaves no gap above its caption
+            pw.SizedBox(
+              width: photoWidth,
+              height: _photoHeight(photo.image, photoWidth, 250),
+              child: pw.Image(photo.image, fit: pw.BoxFit.contain),
+            ),
+            pw.SizedBox(height: 6),
+            // the caption sits directly under its photo
+            pw.Text(caption, textAlign: pw.TextAlign.center, style: pw.TextStyle(fontSize: 10, color: _ink)),
           ],
         ),
       );
@@ -205,203 +286,101 @@ class PdfService {
     pdf.addPage(
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
-        margin: const pw.EdgeInsets.all(32),
-        maxPages:
-            200, // long email descriptions: the default of 20 pages would throw
+        margin: const pw.EdgeInsets.fromLTRB(48, 32, 48, 24),
+        maxPages: 200, // long email descriptions: the default of 20 pages would throw
+        footer: (context) => _footer(context),
         build: (context) => [
-          // 1. Header
-          pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              logo != null ? pw.Image(logo, width: 60) : pw.SizedBox(width: 60),
-              pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.end,
-                children: [
-                  pw.Text(
-                    'Vanakel Group (SRL)',
-                    style: pw.TextStyle(
-                      fontSize: 18,
-                      fontWeight: pw.FontWeight.bold,
-                    ),
-                  ),
-                  pw.Text(
-                    'Excelsiorlaan 36-38, 1930 Zaventem',
-                    style: const pw.TextStyle(fontSize: 9),
-                  ),
-                  pw.Text(
-                    '+32 475 99 99 09 | info@vanakelgroup.be',
-                    style: const pw.TextStyle(fontSize: 9),
-                  ),
-                  pw.Text(
-                    'www.vanakelgroup.be',
-                    style: const pw.TextStyle(fontSize: 9),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          pw.Divider(thickness: 0.5, color: PdfColors.grey300, height: 32),
-
-          // 2. Report summary
-          pw.Text(
-            labels['reportTitle']!,
-            style: pw.TextStyle(
-              fontSize: 22,
-              fontWeight: pw.FontWeight.bold,
-              color: PdfColors.orange800,
-            ),
-          ),
+          // 1. Logo and title
+          if (logo != null) pw.Center(child: pw.Image(logo, width: 230)),
           pw.SizedBox(height: 16),
           pw.Text(
-            '${labels['slipId']!}: ${clean(intervention.id)}',
-            style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey600),
+            reportTitle(lang, reference).toUpperCase(),
+            style: pw.TextStyle(fontSize: 19, fontWeight: pw.FontWeight.bold, color: _ink),
           ),
-          pw.Text(
-            '${labels['date']!}: ${dateFormat.format(intervention.scheduledDate)}',
-            style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey600),
-          ),
-          pw.Text(
-            '${labels['status']!}: ${_translateStatus(intervention.status, lang)}',
-            style: const pw.TextStyle(fontSize: 10, color: PdfColors.grey600),
-          ),
-          pw.SizedBox(height: 28),
+          pw.SizedBox(height: 12),
 
-          // 3. Intervention details
-          _sectionHeader(labels['details']!),
-          pw.SizedBox(height: 8),
-          pw.Text(
-            title,
-            style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold),
-          ),
-          pw.SizedBox(height: 4),
-          pw.Paragraph(
-            text: description,
-            style: const pw.TextStyle(fontSize: 11, lineSpacing: 2),
-          ),
-          pw.SizedBox(height: 16),
-
-          if (adminNote.isNotEmpty) ...[
-            _sectionHeader(labels['adminNote']!),
+          // 2. The fields at the top: reference and description from the mission e-mail, date, address, manager
+          for (var n = 0; n < fields.length; n++) fieldRow(fields[n].$1, fields[n].$2, n),
+          if (description.isNotEmpty && !descriptionInTable) ...[
+            fieldRow(labels['description']!, '', fields.length),
             pw.SizedBox(height: 4),
-            pw.Paragraph(
-              text: adminNote,
-              style: const pw.TextStyle(fontSize: 10),
-            ),
-            pw.SizedBox(height: 12),
+            ...paragraphs(description),
+          ],
+          pw.Divider(color: _green, thickness: 1, height: 1),
+          pw.SizedBox(height: 6),
+
+          // 3. The technician's report
+          if (technicianReport.isNotEmpty) ...[
+            sectionTitle(labels['technicianReport']!),
+            ...paragraphs(technicianReport),
           ],
 
-          if (isDelayed &&
-              (delayReason.isNotEmpty || delayDetails.isNotEmpty)) ...[
-            _sectionHeader(labels['delay']!, color: PdfColors.orange800),
-            pw.SizedBox(height: 4),
-            if (delayReason.isNotEmpty)
-              pw.Text(
-                '${labels['delayReason']!}: $delayReason',
-                style: const pw.TextStyle(fontSize: 10),
-              ),
-            if (delayDetails.isNotEmpty)
+          if (isDelayed && (delayReason.isNotEmpty || delayDetails.isNotEmpty || intervention.delayedRescheduleDate != null)) ...[
+            sectionTitle(labels['delay']!),
+            if (delayReason.isNotEmpty) pw.Paragraph(text: '${labels['delayReason']!} : $delayReason', style: bodyStyle),
+            if (delayDetails.isNotEmpty) ...paragraphs(delayDetails),
+            if (intervention.delayedRescheduleDate != null)
               pw.Paragraph(
-                text: delayDetails,
-                style: const pw.TextStyle(fontSize: 10),
+                text: '${labels['newDate']!} : ${dateFormat.format(intervention.delayedRescheduleDate!)}',
+                style: bodyStyle,
               ),
-            pw.SizedBox(height: 12),
           ],
 
-          if (contact.isNotEmpty) ...[
-            _sectionHeader(labels['contact']!),
+          // 4. Photo appendix: two photos per row, each with its own caption right under it
+          if (images.isNotEmpty) ...[
+            pw.NewPage(),
+            if (logo != null) pw.Center(child: pw.Image(logo, width: 150)),
+            pw.SizedBox(height: 12),
+            pw.Text(labels['photoAnnex']!, style: pw.TextStyle(fontSize: 17, fontWeight: pw.FontWeight.bold, color: _ink)),
             pw.SizedBox(height: 4),
-            pw.Text(contact, style: const pw.TextStyle(fontSize: 10)),
-            pw.SizedBox(height: 12),
-          ],
-
-          // 4. Location
-          _sectionHeader(labels['buildingInfo']!),
-          pw.SizedBox(height: 8),
-          pw.Text(
-            clean(intervention.address),
-            style: const pw.TextStyle(fontSize: 11),
-          ),
-          if (city.isNotEmpty)
-            pw.Text(city, style: const pw.TextStyle(fontSize: 11)),
-          pw.SizedBox(height: 20),
-
-          // 5. Parties (kept together so the two columns never split over a page)
-          if (syndicName.isNotEmpty || proName.isNotEmpty)
-            pw.Wrap(
-              children: [
-                pw.Row(
+            pw.Text(
+              [
+                [if (address.isNotEmpty) address, if (reference.isNotEmpty) reference].join(' – '),
+                workDate,
+              ].where((e) => e.isNotEmpty).join(' | '),
+              style: pw.TextStyle(fontSize: 10, color: _ink),
+            ),
+            pw.SizedBox(height: 18),
+            for (var n = 0; n < images.length; n += 2)
+              pw.Padding(
+                padding: const pw.EdgeInsets.only(bottom: 22),
+                child: pw.Row(
                   crossAxisAlignment: pw.CrossAxisAlignment.start,
                   children: [
-                    if (syndicName.isNotEmpty)
-                      party(
-                        labels['syndic']!,
-                        syndicName,
-                        syndic is Map ? syndic : null,
-                      ),
-                    pw.SizedBox(width: 32),
-                    if (proName.isNotEmpty)
-                      party(
-                        labels['professional']!,
-                        proName,
-                        professional is Map ? professional : null,
-                      ),
+                    photoCell(n),
+                    pw.SizedBox(width: 20),
+                    if (n + 1 < images.length) photoCell(n + 1) else pw.SizedBox(width: photoWidth),
                   ],
                 ),
-              ],
-            ),
-
-          if (photos.isNotEmpty) ...[
-            pw.SizedBox(height: 20),
-            _sectionHeader(labels['photos']!),
-            pw.SizedBox(height: 8),
-            pw.Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (var index = 0; index < photos.length; index++)
-                  pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.center,
-                    children: [
-                      pw.Container(
-                        width: 250,
-                        height: 170,
-                        decoration: pw.BoxDecoration(
-                          border: pw.Border.all(color: PdfColors.grey300),
-                        ),
-                        child: pw.Image(photos[index], fit: pw.BoxFit.contain),
-                      ),
-                      pw.SizedBox(height: 2),
-                      pw.Text(
-                        '${labels['photo']!} ${index + 1}',
-                        style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
-                      ),
-                    ],
-                  ),
-              ],
-            ),
-          ],
-
-          if (documents.isNotEmpty) ...[
-            pw.SizedBox(height: 20),
-            _sectionHeader(labels['documents']!),
-            pw.SizedBox(height: 4),
-            for (final d in documents)
-              pw.Text('- $d', style: const pw.TextStyle(fontSize: 10)),
+              ),
           ],
         ],
-        footer: (context) => pw.Container(
-          alignment: pw.Alignment.centerRight,
-          margin: const pw.EdgeInsets.only(top: 16),
-          child: pw.Text(
-            '${labels['page']!} ${context.pageNumber} ${labels['of']!} ${context.pagesCount}',
-            style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey500),
-          ),
-        ),
       ),
     );
 
     return pdf.save();
+  }
+
+  /// Every page: a green rule and the company's details (the full block on the first page, one line plus the page
+  /// number on the others), as on the client's sample.
+  static pw.Widget _footer(pw.Context context) {
+    final first = context.pageNumber == 1;
+    return pw.Column(
+      children: [
+        pw.Divider(color: _green, thickness: 1, height: 12),
+        if (first) ...[
+          pw.Text(_company, style: pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold, color: _green)),
+          pw.Text(_companyAddress, style: pw.TextStyle(fontSize: 8, color: _ink)),
+          pw.Text(_companyContact, style: pw.TextStyle(fontSize: 8, color: _ink)),
+        ] else ...[
+          pw.Text('$_company | $_companyContact', style: pw.TextStyle(fontSize: 8, color: _ink)),
+          pw.Align(
+            alignment: pw.Alignment.centerRight,
+            child: pw.Text('${context.pageNumber}', style: pw.TextStyle(fontSize: 8, color: _ink)),
+          ),
+        ],
+      ],
+    );
   }
 
   /// Builds the report, saves it in the temporary folder and opens it in the
@@ -423,7 +402,7 @@ class PdfService {
     );
 
     final dir = await getTemporaryDirectory();
-    final file = File('${dir.path}/${fileNameFor(intervention.id)}');
+    final file = File('${dir.path}/${fileNameFor(intervention.id, reference: intervention.reference, lang: lang)}');
     await file.writeAsBytes(bytes, flush: true);
 
     return OpenFilex.open(
@@ -433,116 +412,63 @@ class PdfService {
     );
   }
 
-  static pw.Widget _sectionHeader(
-    String title, {
-    PdfColor color = PdfColors.grey700,
-  }) {
-    return pw.Column(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: [
-        pw.Text(
-          title.toUpperCase(),
-          style: pw.TextStyle(
-            fontSize: 10,
-            fontWeight: pw.FontWeight.bold,
-            color: color,
-          ),
-        ),
-        pw.Container(
-          height: 1,
-          width: 40,
-          color: PdfColors.orange700,
-          margin: const pw.EdgeInsets.only(top: 2),
-        ),
-      ],
-    );
-  }
-
   static Map<String, String> _getLabels(String lang) {
     switch (lang.toLowerCase()) {
       case 'fr':
         return {
-          'reportTitle': "RAPPORT D'INTERVENTION",
-          'slipId': "ID du bordereau",
-          'date': "Date",
-          'status': "Statut",
-          'details': "Détails de l'intervention",
-          'adminNote': "Observations techniques",
-          'delay': "Motif du retard",
-          'delayReason': "Motif",
-          'contact': "Contact sur place",
-          'buildingInfo': "Informations sur le bâtiment",
-          'syndic': "Syndic",
-          'professional': "Professionnel",
-          'documents': "Documents joints",
-          'photos': "Photos de l'intervention",
+          'reportTitle': 'Rapport Vanakel Group',
+          'reference': 'Référence',
+          'date': "Date d’intervention",
+          'address': 'Adresse',
+          'manager': 'Gestionnaire',
+          'technician': 'Technicien',
+          'description': 'Description de la demande',
+          'technicianReport': 'Rapport du technicien',
+          'delay': 'Motif du retard',
+          'delayReason': 'Motif',
+          'newDate': 'Nouvelle date',
+          'photoAnnex': 'ANNEXE PHOTOGRAPHIQUE',
           'photo': 'Photo',
-          'page': "Page",
-          'of': "sur",
         };
       case 'nl':
         return {
-          'reportTitle': "INTERVENTIEVERSLAG",
-          'slipId': "Slip ID",
-          'date': "Datum",
-          'status': "Status",
-          'details': "Interventiegegevens",
-          'adminNote': "Technische opmerkingen",
-          'delay': "Reden van vertraging",
-          'delayReason': "Reden",
-          'contact': "Contact ter plaatse",
-          'buildingInfo': "Gebouwinformatie",
-          'syndic': "Syndicus",
-          'professional': "Professional",
-          'documents': "Bijgevoegde documenten",
-          'photos': "Interventiefoto's",
+          'reportTitle': 'Rapport Vanakel Group',
+          'reference': 'Referentie',
+          'date': 'Datum van interventie',
+          'address': 'Adres',
+          'manager': 'Beheerder',
+          'technician': 'Technicus',
+          'description': 'Beschrijving van de aanvraag',
+          'technicianReport': 'Verslag van de technicus',
+          'delay': 'Reden van vertraging',
+          'delayReason': 'Reden',
+          'newDate': 'Nieuwe datum',
+          'photoAnnex': 'FOTOBIJLAGE',
           'photo': 'Foto',
-          'page': "Pagina",
-          'of': "van",
         };
       default:
         return {
-          'reportTitle': "INTERVENTION REPORT",
-          'slipId': "Slip ID",
-          'date': "Date",
-          'status': "Status",
-          'details': "Intervention Details",
-          'adminNote': "Technical Observations",
-          'delay': "Reason for delay",
-          'delayReason': "Reason",
-          'contact': "On-site contact",
-          'buildingInfo': "Building Information",
-          'syndic': "Syndic",
-          'professional': "Professional",
-          'documents': "Attached documents",
-          'photos': "Intervention photos",
+          'reportTitle': 'Report Vanakel Group',
+          'reference': 'Reference',
+          'date': 'Intervention date',
+          'address': 'Address',
+          'manager': 'Property manager',
+          'technician': 'Technician',
+          'description': 'Description of the request',
+          'technicianReport': "Technician's report",
+          'delay': 'Reason for delay',
+          'delayReason': 'Reason',
+          'newDate': 'New date',
+          'photoAnnex': 'PHOTO APPENDIX',
           'photo': 'Photo',
-          'page': "Page",
-          'of': "of",
         };
     }
   }
+}
 
-  /// Same words as the app screens (a pending intervention is "In progress" everywhere).
-  static String _translateStatus(InterventionStatus status, String lang) {
-    const words = {
-      InterventionStatus.pending: {
-        'en': 'IN PROGRESS',
-        'fr': 'EN COURS',
-        'nl': 'IN UITVOERING',
-      },
-      InterventionStatus.delayed: {
-        'en': 'DELAYED',
-        'fr': 'RETARDÉ',
-        'nl': 'VERTRAAGD',
-      },
-      InterventionStatus.completed: {
-        'en': 'COMPLETED',
-        'fr': 'TERMINÉ',
-        'nl': 'VOLTOOID',
-      },
-    };
-    final code = const {'fr': 'fr', 'nl': 'nl'}[lang.toLowerCase()] ?? 'en';
-    return words[status]![code]!;
-  }
+/// A photo for the report and the caption shown right under it.
+class ReportPhoto {
+  final Uint8List bytes;
+  final String? caption;
+  const ReportPhoto(this.bytes, {this.caption});
 }

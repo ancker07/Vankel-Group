@@ -27,7 +27,9 @@ export interface SignupRequest {
 }
 
 // ON_HOLD removed
-export type InterventionStatus = 'PENDING' | 'DELAYED' | 'COMPLETED';
+// PENDING_VALIDATION: a technician finished and sent it to the admin; it waits in the admin's review queue until the
+// admin approves it, which makes it COMPLETED ("Done").
+export type InterventionStatus = 'PENDING' | 'DELAYED' | 'PENDING_VALIDATION' | 'COMPLETED';
 
 export type Sector =
   | 'ELECTRICITE'
@@ -128,6 +130,11 @@ export interface Intervention {
   // Set while a technician's work waits for an admin's review (cleared when an admin saves it)
   submittedAt?: string;
   submittedByName?: string;
+  /** The customer's reference from the original mission e-mail (AO-3008, INT-36524...): the report's title */
+  reference?: string;
+  /** When / by whom the admin approved the technician's work */
+  approvedAt?: string;
+  approvedByName?: string;
 
   // Delay Management (New)
   delayedRescheduleDate?: string; // Optional rescheduling
@@ -181,6 +188,10 @@ export interface Document {
   status: 'PENDING' | 'APPROVED' | 'REJECTED';
   url: string;
   timestamp: string;
+  /** The file's MIME type as the server stored it (image/jpeg, application/pdf...) */
+  mime?: string;
+  /** The text shown directly under this photo in the PDF report */
+  caption?: string;
 }
 
 export interface Mission {

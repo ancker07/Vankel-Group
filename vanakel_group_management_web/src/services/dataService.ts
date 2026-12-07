@@ -98,6 +98,11 @@ export const dataService = {
 
         return response.data;
     },
+    /** The admin approves a technician's work waiting for validation (it becomes COMPLETED), with their corrections. */
+    approveIntervention: async (id: string, payload: FormData) => {
+        const response = await apiClient.post(`/interventions/${id}/approve`, payload);
+        return response.data;
+    },
     getPendingUsers: async () => {
         const response = await apiClient.get('/users/pending');
         return response.data;

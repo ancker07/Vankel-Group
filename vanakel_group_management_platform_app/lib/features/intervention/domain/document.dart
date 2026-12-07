@@ -5,12 +5,16 @@ class Document {
   final String fileType;
   final DateTime? createdAt;
 
+  /// The text shown directly under this photo in the PDF report.
+  final String? caption;
+
   const Document({
     required this.id,
     required this.fileName,
     required this.filePath,
     required this.fileType,
     this.createdAt,
+    this.caption,
   });
 
   bool get isImage => fileType.startsWith('image/');
@@ -23,6 +27,7 @@ class Document {
     String? filePath,
     String? fileType,
     DateTime? createdAt,
+    String? caption,
   }) {
     return Document(
       id: id ?? this.id,
@@ -30,6 +35,7 @@ class Document {
       filePath: filePath ?? this.filePath,
       fileType: fileType ?? this.fileType,
       createdAt: createdAt ?? this.createdAt,
+      caption: caption ?? this.caption,
     );
   }
 }

@@ -5,12 +5,13 @@ import {
   Intervention, Building, Professional, Syndic, Language, Role, InterventionStatus
 } from '@/types';
 import {
-  X, Mail, Sparkles, Upload, FileText, Camera, CheckCircle2, ChevronLeft, Save, Edit2, RotateCcw, Calendar, Clock, Smartphone, AtSign, User, AlertCircle, MapPin, Navigation, Eye, Loader2, Briefcase, Send
+  X, Mail, Sparkles, Upload, FileText, Camera, CheckCircle2, ChevronLeft, Save, Edit2, RotateCcw, Calendar, Clock, Smartphone, AtSign, User, AlertCircle, MapPin, Navigation, Eye, Loader2, Briefcase, Send, BadgeCheck, Download, Lock
 } from 'lucide-react';
 import { TRANSLATIONS, DELAY_REASONS } from '@/utils/constants';
 import { improveNote, optimizeIntervention } from '@/services/aiService';
 import { dataService } from '@/services/dataService';
-import { generateInterventionPDF, loadImageAsDataUrl } from '@/utils/pdfGenerator';
+import { generateInterventionPDF, loadImageAsDataUrl, reportFileName, reportTitle } from '@/utils/pdfGenerator';
+import { mapApiIntervention, reportPhotoDocuments } from '@/lib/interventionSync';
 import { filterUploads, compressImage, rejectedMessage, IMAGE_EXTENSIONS } from '@/utils/uploads';
 import vankerLogo from '@/assets/logo_vankel.jpeg';
 import DocumentViewerModal from '@/components/common/DocumentViewerModal';
@@ -75,6 +76,37 @@ const FormattedExtractedContent: React.FC<{ text: string }> = ({ text }) => {
   );
 };
 
+/** A photo with its caption field (the caption is printed directly under the photo in the PDF). */
+const PhotoCaptionRow: React.FC<{
+  src: string;
+  value: string;
+  placeholder: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+  onRemove?: () => void;
+  testId?: string;
+}> = ({ src, value, placeholder, disabled, onChange, onRemove, testId }) => (
+  <div className="flex items-start gap-3" data-testid={testId}>
+    <div className="relative shrink-0 w-16 h-16 rounded-xl border border-brand-green/30 overflow-hidden bg-zinc-900">
+      <img src={src} alt="" className="w-full h-full object-cover" />
+    </div>
+    <textarea
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      disabled={disabled}
+      maxLength={500}
+      rows={2}
+      placeholder={placeholder}
+      className="flex-1 bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2 text-xs text-zinc-200 outline-none focus:border-brand-green transition-all resize-none disabled:opacity-60 disabled:cursor-not-allowed"
+    />
+    {onRemove && !disabled && (
+      <button onClick={onRemove} className="p-1.5 text-zinc-500 hover:text-red-500 transition-colors" aria-label="remove">
+        <X size={16} />
+      </button>
+    )}
+  </div>
+);
+
 // --- Main Component ---
 
 const InterventionSlip: React.FC<SlipProps> = ({
@@ -83,6 +115,7 @@ const InterventionSlip: React.FC<SlipProps> = ({
 
   const t = TRANSLATIONS[lang];
   const [status, setStatus] = useState<InterventionStatus>(intervention.status);
+  const statusState = status;
   const [delayedDate, setDelayedDate] = useState(intervention.delayedRescheduleDate || (intervention as any).delayed_reschedule_date || '');
   const [adminNote, setAdminNote] = useState(intervention.adminFeedback || (intervention as any).admin_feedback || '');
 
@@ -164,7 +197,18 @@ const InterventionSlip: React.FC<SlipProps> = ({
   const [photos, setPhotos] = useState<{ url: string, file?: File }[]>(
     (intervention.photos || []).map(url => ({ url }))
   );
-  const [documents, setDocuments] = useState<{ id: string, name: string, url: string, file?: File, type?: any, status?: any, timestamp?: any }[]>(
+  // The caption printed directly under each photo in the PDF: new photos by their preview URL, saved photos by
+  // document id
+  const [newPhotoCaptions, setNewPhotoCaptions] = useState<Record<string, string>>({});
+  const [savedCaptions, setSavedCaptions] = useState<Record<string, string>>({});
+  // The customer's reference (the report's title); the admin may correct it during the review
+  const [reference, setReference] = useState(intervention.reference || '');
+  const [isApproving, setIsApproving] = useState(false);
+  const [showApproveConfirm, setShowApproveConfirm] = useState(false);
+  // The final report after the approval: view / download / save with the mission / e-mail
+  const [finalReport, setFinalReport] = useState<{ doc: any; intervention: Intervention } | null>(null);
+  const [isDelivering, setIsDelivering] = useState<'SAVE' | 'EMAIL' | null>(null);
+  const [documents, setDocuments] = useState<{ id: string, name: string, url: string, file?: File, type?: any, status?: any, timestamp?: any, mime?: string, caption?: string }[]>(
     (intervention.documents || []).map(d => ({ ...d }))
   );
 
@@ -177,8 +221,12 @@ const InterventionSlip: React.FC<SlipProps> = ({
   const isSuperAdminOrAdmin = role === 'SUPERADMIN' || role === 'ADMIN';
   // A technician (PROFESSIONAL) sets Completed / Delayed on the work assigned to them, then sends it to the admin
   const isTechnician = role === 'PROFESSIONAL' && can('interventions.update');
-  const canUpdateStatus = !readOnly && (isSuperAdminOrAdmin || isTechnician) && (intervention.status !== 'COMPLETED' || can('interventions.reopen'));
-  const [isEditable, setIsEditable] = useState(!readOnly && (intervention.status !== 'COMPLETED' || can('interventions.reopen')) && !isSyndic);
+  // An admin (may reopen / review work); a technician cannot change finished work or work waiting for validation
+  const isReviewer = can('interventions.reopen');
+  const isPendingValidation = intervention.status === 'PENDING_VALIDATION';
+  const lockedForMe = !isReviewer && (intervention.status === 'COMPLETED' || isPendingValidation);
+  const canUpdateStatus = !readOnly && (isSuperAdminOrAdmin || isTechnician) && !lockedForMe;
+  const [isEditable, setIsEditable] = useState(!readOnly && !lockedForMe && !isSyndic);
   const [isSaving, setIsSaving] = useState(false);
   const [isSendingEmail, setIsSendingEmail] = useState(false);
   const [showSavePrompt, setShowSavePrompt] = useState(false);
@@ -199,11 +247,54 @@ const InterventionSlip: React.FC<SlipProps> = ({
     setStatus(intervention.status);
   }, [intervention.status]);
 
+  useEffect(() => {
+    setReference(intervention.reference || '');
+  }, [intervention.reference]);
+
+  // The admin reviews work a technician sent in: keep it in the queue with the corrections, or approve it.
+  // (Choosing In progress / Delayed instead sends it back with the normal save.)
+  const reviewing = isReviewer && !isSyndic && !readOnly && isPendingValidation &&
+    (status === 'PENDING_VALIDATION' || status === 'COMPLETED');
+
   // Sync photos and documents from props
   useEffect(() => {
     setPhotos((intervention.photos || []).map(url => ({ url })));
     setDocuments((intervention.documents || []).map(d => ({ ...d })));
+    setNewPhotoCaptions({});
+    setSavedCaptions(Object.fromEntries((intervention.documents || []).map(d => [d.id, d.caption || ''])));
   }, [intervention.photos, intervention.documents]);
+
+  /** The photos of the report already saved with the intervention (not the pictures of the original request). */
+  const savedReportPhotos = reportPhotoDocuments<(typeof documents)[number]>(intervention, documents.filter(d => !d.file));
+
+  /** The captions of saved photos the user changed: document_captions[<id>] for the server. */
+  const changedSavedCaptions = (): [string, string][] =>
+    savedReportPhotos
+      .filter(d => (savedCaptions[d.id] ?? '').trim() !== (d.caption || ''))
+      .map(d => [`document_captions[${d.id}]`, (savedCaptions[d.id] ?? '').trim()]);
+
+  /** Adds the new photos with a unique file name each (a photo's caption is matched to it by its name). */
+  const appendNewPhotos = (formData: FormData) => {
+    const used = new Set<string>();
+    photos.filter(p => !!p.file).forEach(p => {
+      const original = p.file!.name || 'photo.jpg';
+      const dot = original.lastIndexOf('.');
+      const base = dot > 0 ? original.slice(0, dot) : original;
+      const ext = dot > 0 ? original.slice(dot) : '';
+      let name = original;
+      for (let n = 2; used.has(name); n++) name = `${base}_${n}${ext}`;
+      used.add(name);
+      formData.append('photos[]', p.file!, name);
+      const caption = (newPhotoCaptions[p.url] || '').trim();
+      if (caption) formData.append(`photo_captions[${name}]`, caption);
+    });
+  };
+
+  /** Every caption as the PDF needs it: by photo URL (new photos and saved ones). */
+  const captionsByUrl = (): Record<string, string> => ({
+    ...Object.fromEntries(savedReportPhotos.map(d => [d.url, (savedCaptions[d.id] ?? d.caption ?? '').trim()])),
+    ...Object.fromEntries(Object.entries(newPhotoCaptions).map(([url, caption]) => [url, String(caption).trim()])),
+  });
 
   // Auto-fill logic from description if fields are empty
   useEffect(() => {
@@ -244,7 +335,7 @@ const InterventionSlip: React.FC<SlipProps> = ({
 
   // Auto-set status to DELAYED if a reason is selected
   useEffect(() => {
-    if (delayReason && status !== 'DELAYED' && status !== 'COMPLETED') {
+    if (delayReason && status !== 'DELAYED' && status !== 'COMPLETED' && status !== 'PENDING_VALIDATION') {
       setStatus('DELAYED');
     }
   }, [delayReason, status]);
@@ -301,7 +392,8 @@ const InterventionSlip: React.FC<SlipProps> = ({
     executeSave('SUBMIT');
   };
 
-  const executeSave = async (mode: 'NONE' | 'EMAIL' | 'SUBMIT') => {
+  const executeSave = async (mode: 'NONE' | 'EMAIL' | 'SUBMIT', statusOverride?: InterventionStatus) => {
+    const status: InterventionStatus = statusOverride || statusState;
     // Validation: If Delayed, Reason is required.
     if (status === 'DELAYED' && !delayReason) {
       alert(t.delayError);
@@ -328,6 +420,7 @@ const InterventionSlip: React.FC<SlipProps> = ({
         onSiteContactEmail: contactEmail,
         syndicId: internalSyndicId,
         proId: internalProId,
+        reference: reference.trim() || intervention.reference,
       };
 
       const formData = new FormData();
@@ -341,6 +434,9 @@ const InterventionSlip: React.FC<SlipProps> = ({
       formData.append('on_site_contact_email', contactEmail);
       formData.append('syndic_id', internalSyndicId);
       formData.append('pro_id', internalProId);
+      // the admin may correct the customer's reference (the server ignores it from a technician)
+      if (isReviewer) formData.append('reference', reference.trim());
+      changedSavedCaptions().forEach(([key, value]) => formData.append(key, value));
 
       if (status === 'DELAYED') {
         if (delayReason) formData.append('delay_reason', delayReason);
@@ -361,7 +457,7 @@ const InterventionSlip: React.FC<SlipProps> = ({
       // Note: Backend might need specific handling for existing vs new
 
       // Handle New Manual Uploads
-      photos.filter(p => !!p.file).forEach(p => formData.append('photos[]', p.file!));
+      appendNewPhotos(formData);
       documents.filter(d => !!d.file).forEach(d => formData.append('files[]', d.file!));
 
       // GENERATE AND APPEND PDF REPORT IF SENDING
@@ -380,11 +476,13 @@ const InterventionSlip: React.FC<SlipProps> = ({
             syndic,
             lang,
             logoBase64,
-            false // Don't save to file automatically
+            false, // Don't save to file automatically
+            undefined,
+            captionsByUrl(),
           );
 
           const pdfBlob = pdfDoc.output('blob');
-          const pdfFile = new File([pdfBlob], `Intervention_Report_${intervention.id}.pdf`, { type: 'application/pdf' });
+          const pdfFile = new File([pdfBlob], reportFileName(updatedInterventionData, lang), { type: 'application/pdf' });
           formData.append('files[]', pdfFile);
         } catch (pdfErr) {
           console.error("Failed to generate PDF for attachment:", pdfErr);
@@ -419,9 +517,9 @@ const InterventionSlip: React.FC<SlipProps> = ({
       }
 
       // Close AFTER sending — so component is still mounted during send
-      if (status === 'COMPLETED') onClose();
-      else {
-        setIsEditable(false);
+      if (status === 'COMPLETED' || (mode === 'SUBMIT' && sendsToAdmin)) onClose();
+      else if (!(isReviewer && status === 'PENDING_VALIDATION')) {
+        setIsEditable(false); // the admin reviewing work keeps editing it until it is approved
       }
 
 
@@ -434,6 +532,88 @@ const InterventionSlip: React.FC<SlipProps> = ({
       setIsSaving(false);
       setShowSavePrompt(false);
     }
+  };
+
+  /**
+   * The admin approves the work (it becomes Completed / "Done") with their corrections, then the final PDF is made
+   * and offered: view it, download it, save it with the mission or e-mail it.
+   */
+  const handleApprove = async () => {
+    setShowApproveConfirm(false);
+    setIsApproving(true);
+    let approved: Intervention;
+    try {
+      const formData = new FormData();
+      formData.append('admin_feedback', adminNote);
+      formData.append('reference', reference.trim());
+      formData.append('on_site_contact_name', contactName);
+      formData.append('on_site_contact_phone', contactPhone);
+      formData.append('on_site_contact_email', contactEmail);
+      changedSavedCaptions().forEach(([key, value]) => formData.append(key, value));
+      appendNewPhotos(formData);
+      documents.filter(d => !!d.file).forEach(d => formData.append('files[]', d.file!));
+
+      const result = await dataService.approveIntervention(intervention.id, formData);
+      approved = mapApiIntervention(result.intervention);
+      if (onUpdate && result.intervention) await onUpdate(result.intervention, true);
+    } catch (err: any) {
+      console.error('Approve failed:', err);
+      alert(err?.response?.data?.message || t.approve_failed);
+      setIsApproving(false);
+      return;
+    }
+
+    try {
+      const doc = await generateInterventionPDF(approved, building, currentProfessional, currentSyndic, lang, undefined, false);
+      setFinalReport({ doc, intervention: approved });
+    } catch (pdfErr) {
+      console.error('Final report not built:', pdfErr);
+      alert((t as any).pdf_generation_failed || 'PDF generation failed');
+      onClose();
+    } finally {
+      setIsApproving(false);
+    }
+  };
+
+  /** Saves the final PDF with the mission (its documents), and with EMAIL also sends it to the customer. */
+  const deliverFinalReport = async (mode: 'SAVE' | 'EMAIL') => {
+    if (!finalReport) return;
+    setIsDelivering(mode);
+    try {
+      const blob = finalReport.doc.output('blob');
+      const file = new File([blob], reportFileName(finalReport.intervention, lang), { type: 'application/pdf' });
+      const formData = new FormData();
+      formData.append('save_mode', mode === 'EMAIL' ? 'EMAIL' : 'NONE');
+      formData.append('files[]', file);
+      const result = await dataService.updateIntervention(finalReport.intervention.id, formData);
+      if (onUpdate && result?.intervention) await onUpdate(result.intervention, true);
+
+      if (mode === 'EMAIL') {
+        const report = result?.report;
+        if (report && report.sent?.length > 0) {
+          const missed = report.failed?.length || 0;
+          alert(missed > 0
+            ? `${t.emailSent || 'Report sent successfully!'} (${report.sent.length}) - ${missed} ✗`
+            : (t.emailSent || 'Report sent successfully!'));
+        } else {
+          const serverError = report?.failed?.[0]?.error;
+          alert(serverError ? `Email Error: ${serverError}` : (t.sendEmailError || 'Failed to send email. Please check your SMTP settings.'));
+        }
+      } else {
+        alert(t.report_saved_with_mission);
+      }
+    } catch (err: any) {
+      console.error('Final report not delivered:', err);
+      alert(err?.response?.data?.message || (mode === 'EMAIL' ? (t.sendEmailError || 'Failed to send email.') : t.report_not_saved));
+    } finally {
+      setIsDelivering(null);
+    }
+  };
+
+  const viewFinalReport = () => {
+    if (!finalReport) return;
+    const url = String(finalReport.doc.output('bloburl'));
+    if (!window.open(url, '_blank')) window.location.href = url;
   };
 
   const handleSendEmail = () => {
@@ -498,7 +678,7 @@ const InterventionSlip: React.FC<SlipProps> = ({
           >
             <RotateCcw size={14} /> <span className="hidden md:inline">{t.maintenance}</span>
           </button>}
-          {!isEditable && !isSyndic && !readOnly && (
+          {!isEditable && !isSyndic && !readOnly && !lockedForMe && (
             <button
               onClick={() => setShowEditConfirm(true)}
               className="flex-1 px-3 py-1.5 rounded-lg text-xs font-black uppercase tracking-widest hover:bg-brand-green hover:text-brand-black transition-all min-h-[44px] bg-brand-green/10 text-brand-green flex items-center justify-center gap-2"
@@ -1014,6 +1194,33 @@ const InterventionSlip: React.FC<SlipProps> = ({
           </div>
         )}
 
+        {/* The fields at the top of the report: the admin checks / corrects the customer's reference */}
+        {isReviewer && !isSyndic && !readOnly && (
+          <div className="bg-zinc-950 border border-zinc-900 rounded-2xl p-5 md:p-8" id="slip-report-header">
+            <h4 className="text-[10px] font-black text-brand-green uppercase tracking-widest mb-1 flex items-center gap-2">
+              <FileText size={14} /> {t.report_header}
+            </h4>
+            <p className="text-xs text-zinc-500 mb-4">{t.report_header_hint}</p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+              <div className="space-y-1.5">
+                <label className="text-[9px] font-black text-zinc-600 uppercase tracking-widest">{t.report_reference}</label>
+                <input
+                  type="text"
+                  value={reference}
+                  onChange={e => setReference(e.target.value)}
+                  disabled={!isEditable}
+                  maxLength={100}
+                  placeholder="AO-3008"
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-4 py-2.5 text-sm font-bold text-white focus:border-brand-green outline-none transition-all disabled:opacity-60 disabled:cursor-not-allowed"
+                />
+              </div>
+              <p className="md:col-span-2 text-sm font-bold text-zinc-300 md:pt-7 truncate" title={reportTitle(lang, reference)}>
+                {reportTitle(lang, reference)}
+              </p>
+            </div>
+          </div>
+        )}
+
         <AdminBadge large show={intervention.assignedToAdmin || (!!selfUserId && internalProId === selfUserId && isSuperAdminOrAdmin)} label={t.admin_task} />
 
         {/* Controls Section */}
@@ -1168,18 +1375,36 @@ const InterventionSlip: React.FC<SlipProps> = ({
                   )}
                 </div>
               )}
+              {/* each new photo with the caption that goes right under it in the report */}
               {photos.filter(p => !!p.file).length > 0 && (
-                <div className="flex gap-2 overflow-x-auto py-2 scrollbar-none">
+                <div className="space-y-2 py-2">
                   {photos.filter(p => !!p.file).map((photo, idx) => (
-                    <div key={`new-p-${idx}`} className="relative shrink-0 w-16 h-16 rounded-xl border border-brand-green/30 overflow-hidden group">
-                      <img src={photo.url} alt="" className="w-full h-full object-cover" />
-                      <button
-                        onClick={() => setPhotos(prev => prev.filter(p => p.url !== photo.url))}
-                        className="absolute inset-0 bg-red-500/80 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                      >
-                        <X size={14} className="text-white" />
-                      </button>
-                    </div>
+                    <PhotoCaptionRow
+                      key={`new-p-${photo.url}`}
+                      src={photo.url}
+                      value={newPhotoCaptions[photo.url] || ''}
+                      placeholder={t.photo_caption_placeholder}
+                      disabled={!isEditable}
+                      onChange={value => setNewPhotoCaptions(prev => ({ ...prev, [photo.url]: value }))}
+                      onRemove={() => setPhotos(prev => prev.filter(p => p.url !== photo.url))}
+                      testId={`new-photo-caption-${idx}`}
+                    />
+                  ))}
+                </div>
+              )}
+              {/* the photos already in the report: their captions can still be corrected */}
+              {savedReportPhotos.length > 0 && (
+                <div className="space-y-2 pt-2">
+                  <p className="text-[9px] font-black text-zinc-600 uppercase tracking-widest">{t.report_photos} ({savedReportPhotos.length})</p>
+                  {savedReportPhotos.map(d => (
+                    <PhotoCaptionRow
+                      key={`saved-p-${d.id}`}
+                      src={d.url}
+                      value={savedCaptions[d.id] ?? d.caption ?? ''}
+                      placeholder={t.photo_caption_placeholder}
+                      disabled={!isEditable}
+                      onChange={value => setSavedCaptions(prev => ({ ...prev, [d.id]: value }))}
+                    />
                   ))}
                 </div>
               )}
@@ -1324,6 +1549,19 @@ const InterventionSlip: React.FC<SlipProps> = ({
                     <p className="text-[10px] text-zinc-500 font-mono">{new Date(intervention.createdAt || intervention.scheduledDate).toLocaleString()}</p>
                   </div>
                 </div>
+                {intervention.approvedAt && (
+                  <div className="flex gap-3">
+                    <div className="shrink-0 w-8 h-8 rounded-lg bg-brand-green/10 flex items-center justify-center text-brand-green text-[10px] font-black border border-brand-green/20">
+                      <BadgeCheck size={16} />
+                    </div>
+                    <div>
+                      <p className="text-xs font-black text-zinc-300 uppercase tracking-widest mb-0.5">{t.approve_work}</p>
+                      <p className="text-[10px] text-zinc-500 font-mono">
+                        {t.approved_by_on.replace('{name}', intervention.approvedByName || '-').replace('{date}', new Date(intervention.approvedAt).toLocaleString())}
+                      </p>
+                    </div>
+                  </div>
+                )}
                 {intervention.status === 'COMPLETED' && intervention.completedAt && (
                   <div className="flex gap-3">
                     <div className="shrink-0 w-8 h-8 rounded-lg bg-brand-green flex items-center justify-center text-brand-black text-[10px] font-black border border-brand-green/20">
@@ -1342,10 +1580,14 @@ const InterventionSlip: React.FC<SlipProps> = ({
             {!isSyndic && (
               <div className="space-y-3 pt-6 border-t border-zinc-800" id="slip-save">
                 {intervention.submittedAt && (
-                  <div className="flex items-start gap-3 p-4 rounded-xl border border-orange-500/40 bg-orange-500/10">
-                    <Clock size={18} className="text-orange-400 mt-0.5 shrink-0" />
+                  <div className="flex items-start gap-3 p-4 rounded-xl border border-amber-500/40 bg-amber-500/10">
+                    {lockedForMe ? <Lock size={18} className="text-amber-400 mt-0.5 shrink-0" /> : <Clock size={18} className="text-amber-400 mt-0.5 shrink-0" />}
                     <div>
-                      <p className="text-sm font-bold text-white">{t.awaiting_admin_review || 'Sent to the admin, waiting for review'}</p>
+                      <p className="text-sm font-bold text-white">
+                        {isPendingValidation
+                          ? (isReviewer ? t.review_mode_hint : t.waiting_for_validation_locked)
+                          : (t.awaiting_admin_review || 'Sent to the admin, waiting for review')}
+                      </p>
                       {intervention.submittedByName && (
                         <p className="text-xs text-zinc-400 mt-0.5">
                           {(t.submitted_by_on || 'Sent by {name} on {date}')
@@ -1356,6 +1598,26 @@ const InterventionSlip: React.FC<SlipProps> = ({
                     </div>
                   </div>
                 )}
+                {reviewing ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" id="slip-review-actions">
+                    <button
+                      onClick={() => executeSave('NONE', 'PENDING_VALIDATION')}
+                      disabled={!isEditable || isSaving || isApproving}
+                      className="w-full py-4 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-white rounded-xl font-black text-sm uppercase tracking-widest transition-all disabled:opacity-50 flex items-center justify-center gap-2 min-h-[56px]"
+                    >
+                      {isSaving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+                      {isSaving ? t.saving || 'Enregistrement...' : t.save_changes}
+                    </button>
+                    <button
+                      onClick={() => setShowApproveConfirm(true)}
+                      disabled={isSaving || isApproving}
+                      className="w-full py-4 bg-brand-green text-brand-black rounded-xl font-black text-sm uppercase tracking-widest hover:bg-brand-green-light transition-all shadow-xl shadow-brand-green/20 disabled:opacity-50 disabled:shadow-none flex items-center justify-center gap-2 min-h-[56px]"
+                    >
+                      {isApproving ? <Loader2 size={16} className="animate-spin" /> : <BadgeCheck size={16} />}
+                      {t.approve_work}
+                    </button>
+                  </div>
+                ) : (
                 <button
                   onClick={() => (sendsToAdmin ? handleSendToAdmin() : setShowSavePrompt(true))}
                   disabled={!isEditable || isSaving}
@@ -1364,6 +1626,7 @@ const InterventionSlip: React.FC<SlipProps> = ({
                   {isSaving ? <Loader2 size={16} className="animate-spin" /> : (sendsToAdmin ? <Send size={16} /> : <Save size={16} />)}
                   {isSaving ? t.saving || "Enregistrement..." : (sendsToAdmin ? (t.send_to_admin || 'Send to Admin') : t.saveRegister)}
                 </button>
+                )}
 
                 {showSavePrompt && (
                   <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
@@ -1391,6 +1654,71 @@ const InterventionSlip: React.FC<SlipProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Approve confirmation */}
+      {showApproveConfirm && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-zinc-950 border border-zinc-800 w-full max-w-sm rounded-2xl p-6 shadow-2xl text-center">
+            <div className="w-12 h-12 bg-brand-green/10 rounded-full flex items-center justify-center mx-auto mb-4 text-brand-green">
+              <BadgeCheck size={24} />
+            </div>
+            <h4 className="text-lg font-bold text-white mb-2">{t.approve_confirm_title}</h4>
+            <p className="text-zinc-500 text-sm mb-6">{t.approve_confirm_body}</p>
+            <div className="flex gap-3">
+              <button onClick={() => setShowApproveConfirm(false)} className="flex-1 py-3 bg-zinc-900 text-zinc-400 rounded-xl font-bold text-xs uppercase">{t.cancel}</button>
+              <button onClick={handleApprove} className="flex-1 py-3 bg-brand-green text-brand-black rounded-xl font-bold text-xs uppercase">
+                {t.approve_work}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Final report after the approval */}
+      {finalReport && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-zinc-950 border border-zinc-800 w-full max-w-sm rounded-2xl p-6 shadow-2xl relative">
+            <button
+              onClick={() => { setFinalReport(null); onClose(); }}
+              disabled={!!isDelivering}
+              className="absolute top-4 right-4 text-zinc-500 hover:text-white disabled:opacity-50"
+            >
+              <X size={20} />
+            </button>
+            <div className="w-12 h-12 bg-brand-green/10 rounded-full flex items-center justify-center mx-auto mb-4 text-brand-green">
+              <CheckCircle2 size={24} />
+            </div>
+            <h4 className="text-lg font-bold text-white mb-1 text-center">{t.final_report_ready}</h4>
+            <p className="text-brand-green text-sm font-bold text-center mb-1">{reportTitle(lang, finalReport.intervention.reference)}</p>
+            <p className="text-zinc-500 text-xs text-center mb-6">{t.mission_approved_done} {t.final_report_hint}</p>
+            <div className="space-y-3">
+              <button onClick={viewFinalReport} className="w-full py-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl font-bold text-xs uppercase text-zinc-300 transition-all flex items-center justify-center gap-2">
+                <Eye size={16} /> {t.view_report}
+              </button>
+              <button
+                onClick={() => finalReport.doc.save(reportFileName(finalReport.intervention, lang))}
+                className="w-full py-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl font-bold text-xs uppercase text-zinc-300 transition-all flex items-center justify-center gap-2"
+              >
+                <Download size={16} /> {t.download_report}
+              </button>
+              <button
+                onClick={() => deliverFinalReport('SAVE')}
+                disabled={!!isDelivering}
+                className="w-full py-3 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl font-bold text-xs uppercase text-zinc-300 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {isDelivering === 'SAVE' ? <Loader2 className="animate-spin" size={16} /> : <Save size={16} />} {t.save_report_pdf}
+              </button>
+              <button
+                onClick={() => deliverFinalReport('EMAIL')}
+                disabled={!!isDelivering}
+                className="w-full py-3 bg-brand-green text-brand-black rounded-xl font-bold text-xs uppercase transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {isDelivering === 'EMAIL' ? <Loader2 className="animate-spin" size={16} /> : <Mail size={16} />} {t.email_report_pdf}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Edit Confirmation Modal */}
       {showEditConfirm && (

@@ -297,7 +297,13 @@ class InterventionSubmitter {
         if (s.files.isEmpty) continue;
         keep.add(Submission(
           id: s.id, userId: s.userId, interventionId: s.interventionId,
-          fields: const {'save_mode': 'NONE'}, files: s.files, createdAt: s.createdAt, attempts: s.attempts,
+          // the photos' captions travel with the photos
+          fields: {
+            'save_mode': 'NONE',
+            for (final e in s.fields.entries)
+              if (e.key.startsWith('photo_captions[')) e.key: e.value,
+          },
+          files: s.files, createdAt: s.createdAt, attempts: s.attempts,
         ));
       }
       if (changed) await _store.save(keep);

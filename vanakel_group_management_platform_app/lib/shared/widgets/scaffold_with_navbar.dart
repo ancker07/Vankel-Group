@@ -140,6 +140,17 @@ class ScaffoldWithNavBar extends ConsumerWidget {
                 },
                 isSelected: location == '/admin/dashboard/reports',
               ),
+            if (user?.seesReviewQueue ?? false)
+              _buildDrawerItem(
+                context,
+                icon: Icons.fact_check_outlined,
+                label: l10n.toValidate,
+                onTap: () {
+                  Navigator.pop(context);
+                  context.push('/admin/dashboard/validation');
+                },
+                isSelected: location == '/admin/dashboard/validation',
+              ),
             if (user?.seesEndOfMission ?? false)
               _buildDrawerItem(
                 context,

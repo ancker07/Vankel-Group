@@ -45,7 +45,7 @@ import OnboardingTour from '@/features/dashboard/components/OnboardingTour';
 import { dataService } from '@/services/dataService';
 import { authService } from '@/features/auth/services/authService';
 import { STORAGE_BASE_URL, setApiLanguage } from '@/lib/apiClient';
-import { mapApiIntervention, keepUnchanged } from '@/lib/interventionSync';
+import { mapApiIntervention, keepUnchanged, reviewQueue } from '@/lib/interventionSync';
 
 import {
   mockSyndics,
@@ -587,8 +587,10 @@ const App: React.FC = () => {
     missions: missions.filter(m => m.status === 'PENDING').length,
     ongoing: allInterventions.filter(i => i.status === 'PENDING').length,
     delayed: allInterventions.filter(i => i.status === 'DELAYED').length,
-    completed: allInterventions.filter(i => i.status === 'COMPLETED').length
-  }), [missions, allInterventions]);
+    completed: allInterventions.filter(i => i.status === 'COMPLETED').length,
+    // work a technician sent in, waiting for the admin's validation
+    toValidate: reviewQueue(interventions).length,
+  }), [missions, allInterventions, interventions]);
 
   const chartData = useMemo(() => {
     const months = 6;
@@ -1092,6 +1094,7 @@ const App: React.FC = () => {
     else if (type === 'ONGOING') { title = t.ongoing; items = allInterventions.filter(i => i.status === 'PENDING'); }
     else if (type === 'DELAYED') { title = t.delayed; items = allInterventions.filter(i => i.status === 'DELAYED'); }
     else if (type === 'COMPLETED') { title = t.completed; items = allInterventions.filter(i => i.status === 'COMPLETED'); }
+    else if (type === 'VALIDATION') { title = t.to_validate; items = reviewQueue(interventions); }
     setListModal({ isOpen: true, title, items });
   };
 

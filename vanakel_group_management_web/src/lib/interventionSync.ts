@@ -40,6 +40,8 @@ export const mapApiIntervention = (i: any): Intervention => ({
     status: 'APPROVED',
     url: d.url || fileUrl(d.file_path),
     timestamp: d.created_at,
+    mime: d.file_type || undefined,
+    caption: d.caption || undefined,
   })),
   proId: String(i.pro_id || i.professional_id || ''),
   assignedToAdmin: !!i.assigned_to_admin,
@@ -60,6 +62,9 @@ export const mapApiIntervention = (i: any): Intervention => ({
   adminFeedback: i.admin_feedback,
   submittedAt: i.submitted_at || undefined,
   submittedByName: i.submitter?.name,
+  reference: i.reference || undefined,
+  approvedAt: i.approved_at || undefined,
+  approvedByName: i.approver?.name,
   delayReason: i.delay_reason,
   delayDetails: i.delay_details,
   delayedRescheduleDate: i.delayed_reschedule_date,
@@ -98,6 +103,32 @@ export const reportTime = (i: Intervention): number =>
   time(i.createdAt) || time(i.scheduledDate);
 
 export const isReport = (i: Intervention) => i.status === 'COMPLETED' || i.status === 'DELAYED';
+
+/** Work a technician sent in, waiting for the admin's validation: the review queue, the oldest first. */
+export const reviewQueue = (interventions: Intervention[]): Intervention[] =>
+  interventions
+    .filter(i => i.status === 'PENDING_VALIDATION')
+    .sort((a, b) => (time(a.submittedAt) || time(a.updatedAt)) - (time(b.submittedAt) || time(b.updatedAt)));
+
+const isImageDocument = (d: { mime?: string; type?: string; url?: string; name?: string }) =>
+  /^image\//i.test(d.mime || '') || /\.(jpe?g|png|webp|gif|heic)(\?|$)/i.test(d.url || d.name || '');
+
+/**
+ * The photos taken for the work, in the order they were added. The pictures copied from the original request (client
+ * e-mail / mission) are stored together with the intervention itself and are not part of the report: same rule as the
+ * report e-mail on the server and the app.
+ */
+export const reportPhotoDocuments = <D extends { mime?: string; type?: string; url?: string; name?: string; timestamp?: any }>(
+  intervention: Pick<Intervention, 'createdAt'>,
+  documents: D[],
+): D[] => {
+  const createdAt = new Date(intervention.createdAt as any).getTime();
+  return documents.filter(d => {
+    if (!isImageDocument(d)) return false;
+    const attachedAt = new Date(d.timestamp as any).getTime();
+    return !Number.isFinite(attachedAt) || !Number.isFinite(createdAt) || Math.abs(attachedAt - createdAt) > 5000;
+  });
+};
 
 /** Reports (completed or delayed work), the most recently written first: the dashboard and the Reports page. */
 export const latestReports = (interventions: Intervention[]): Intervention[] =>
